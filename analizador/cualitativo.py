@@ -28,6 +28,9 @@ CHECKLIST: dict[str, list[str]] = {
     ],
     "4. Equipo directivo": [
         "Visión a largo plazo", "Fundadores en la empresa", "Trayectoria y cambios recientes",
+        "Número de acciones de los directivos",
+        "Trayectoria previa del CEO y del CFO (¿gestionaron bien o mal otras empresas?)",
+        "Sueldo de los directivos frente a los ingresos (¿es exagerado?)",
     ],
     "5. Moat": [
         "Cultura organizacional sólida (pertenencia, orientación al cliente, know-how)",
@@ -40,6 +43,13 @@ CHECKLIST: dict[str, list[str]] = {
         "Bienes Veblen",
     ],
 }
+
+
+def _ultimo(df: pd.DataFrame, col: str) -> float:
+    if df.empty or col not in df:
+        return np.nan
+    s = df[col].dropna()
+    return float(s.iloc[-1]) if not s.empty else np.nan
 
 
 def resumen_insiders(datos: DatosEmpresa, meses: int = 12) -> dict:
@@ -78,6 +88,65 @@ def valoracion_skin_in_the_game(pct_insiders) -> tuple[str, str]:
     return "mal", "Los insiders apenas tienen acciones (habitual en empresas muy grandes)."
 
 
+def acciones_directivos(datos: DatosEmpresa) -> pd.DataFrame:
+    """Acciones de cada directivo/consejero con su % del capital y su valor aproximado."""
+    t = datos.acciones_directivos
+    if t is None or t.empty or "Acciones totales" not in t:
+        return pd.DataFrame()
+    t = t.copy()
+    acc = datos.anual["shares_diluted"].dropna() if not datos.anual.empty else pd.Series(dtype=float)
+    if not acc.empty and float(acc.iloc[-1]) > 0:
+        t["% del capital"] = t["Acciones totales"] / float(acc.iloc[-1])
+    if datos.precio:
+        t["Valor aprox."] = t["Acciones totales"] * datos.precio
+    return t
+
+
+def retribucion_directivos(datos: DatosEmpresa) -> dict:
+    """Suma la retribución de los directivos con dato y la compara con ingresos y beneficio.
+
+    Umbrales (orientativos): ≤ 0,5 % de las ventas y ≤ 5 % del beneficio = razonable;
+    hasta 2 % de las ventas = algo alta; más del 2 % de las ventas = exagerada."""
+    out = {"hay_datos": False, "total": np.nan, "n": 0, "pct_ventas": np.nan, "pct_beneficio": np.nan,
+           "ventas": np.nan, "beneficio": np.nan, "estado": "info", "divisa_distinta": False,
+           "texto": "Sin datos de retribución de los directivos."}
+    d = datos.directivos
+    if d is None or d.empty or "Retribución" not in d:
+        return out
+    pagos = pd.to_numeric(d["Retribución"], errors="coerce")
+    pagos = pagos[pagos > 0]
+    if pagos.empty:
+        return out
+    total = float(pagos.sum())
+    ventas = _ultimo(datos.anual, "revenue")
+    beneficio = _ultimo(datos.anual, "net_income")
+    pct_v = total / ventas if pd.notna(ventas) and ventas > 0 else np.nan
+    pct_b = total / beneficio if pd.notna(beneficio) and beneficio > 0 else np.nan
+    divisa = datos.perfil.get("divisa")
+    if "Divisa" in d and divisa:
+        divs = {str(x) for x in d.loc[pagos.index, "Divisa"].dropna()}
+        out["divisa_distinta"] = bool(divs) and divs != {divisa}
+    out.update(hay_datos=True, total=total, n=int(len(pagos)), pct_ventas=pct_v, pct_beneficio=pct_b,
+               ventas=ventas, beneficio=beneficio)
+
+    if pd.isna(pct_v):
+        out["estado"], out["texto"] = "info", "No se puede comparar: faltan las ventas del último ejercicio."
+    elif pct_v > 0.02:
+        out["estado"], out["texto"] = "mal", "Sueldos exagerados para lo que ingresa la empresa."
+    elif pct_v > 0.005:
+        out["estado"], out["texto"] = "aviso", ("Sueldos algo altos en relación con los ingresos: "
+                                                "revisa si van ligados a resultados.")
+    elif pd.notna(pct_b) and pct_b > 0.05:
+        out["estado"], out["texto"] = "aviso", "Razonables frente a las ventas, pero altos frente al beneficio."
+    else:
+        out["estado"], out["texto"] = "ok", "Sueldos razonables para el tamaño de la empresa."
+    if pd.notna(beneficio) and beneficio <= 0:
+        out["texto"] += " Ojo: la empresa no tiene beneficios en el último ejercicio."
+        if out["estado"] == "ok":
+            out["estado"] = "aviso"
+    return out
+
+
 def ciclicidad(datos: DatosEmpresa) -> str:
     df = datos.anual
     s = df["revenue"].dropna()
@@ -104,17 +173,18 @@ def ciclicidad(datos: DatosEmpresa) -> str:
 # ---------------------------------------------------------------------------
 
 NOTICIAS = "Noticias recientes (últimos 12 meses)"
+EQUIPO = "4. Equipo directivo"
 
 # Qué datos de la app necesita cada bloque (para no enviar de más y gastar menos)
 _DATOS_POR_BLOQUE = {
     "1. Modelo de negocio": {"descripcion", "ratios"},
     "2. Entorno macro (PESTEL)": {"descripcion"},
     "3. Entorno micro": {"descripcion", "ratios", "accionistas"},
-    "4. Equipo directivo": {"directivos", "insiders", "accionistas"},
+    EQUIPO: {"directivos", "insiders", "accionistas"},
     "5. Moat": {"descripcion", "ratios"},
 }
 # Bloques en los que buscar en internet aporta de verdad
-_BLOQUES_CON_BUSQUEDA = {"2. Entorno macro (PESTEL)", "3. Entorno micro", "4. Equipo directivo", NOTICIAS}
+_BLOQUES_CON_BUSQUEDA = {"2. Entorno macro (PESTEL)", "3. Entorno micro", EQUIPO, NOTICIAS}
 
 
 def _contexto(datos: DatosEmpresa, resultados, notas: dict, seleccion: dict) -> str:
@@ -131,9 +201,22 @@ def _contexto(datos: DatosEmpresa, resultados, notas: dict, seleccion: dict) -> 
         ctx["accionistas"] = datos.accionistas
     if "insiders" in necesita:
         ctx["insiders_12_meses"] = {k: v for k, v in resumen_insiders(datos).items() if k != "hay_datos"}
-    if "directivos" in necesita and not datos.directivos.empty:
-        cols = [c for c in ("Nombre", "Cargo", "Año nac.", "En el cargo desde") if c in datos.directivos]
-        ctx["directivos"] = datos.directivos[cols].head(8).to_dict(orient="records")
+    if "directivos" in necesita:
+        if not datos.directivos.empty:
+            cols = [c for c in ("Nombre", "Cargo", "Retribución", "Divisa", "Año nac.", "En el cargo desde")
+                    if c in datos.directivos]
+            ctx["directivos"] = datos.directivos[cols].head(10).to_dict(orient="records")
+        ret = retribucion_directivos(datos)
+        if ret["hay_datos"]:
+            ctx["retribucion_directivos"] = {
+                "total": ret["total"], "n_directivos_con_dato": ret["n"], "divisa_cuentas": p.get("divisa"),
+                "ventas_ultimo_ejercicio": ret["ventas"], "beneficio_neto_ultimo_ejercicio": ret["beneficio"],
+                "pct_sobre_ventas": ret["pct_ventas"], "pct_sobre_beneficio": ret["pct_beneficio"],
+            }
+        acc = acciones_directivos(datos)
+        if not acc.empty:
+            cols = [c for c in ("Nombre", "Cargo", "Acciones totales", "% del capital", "Valor aprox.") if c in acc]
+            ctx["acciones_directivos"] = acc[cols].head(10).to_dict(orient="records")
     notas_sel = {k: v for k, v in notas.items() if v and k.split("|")[0] in seleccion}
     if notas_sel:
         ctx["notas_del_usuario"] = notas_sel
@@ -199,13 +282,24 @@ def analisis_ia(datos: DatosEmpresa, resultados, notas: dict, clave: str, selecc
         + ("Usa la búsqueda web solo para hechos recientes que cambien la valoración; no busques lo que ya sabes."
            if buscar else "No tienes internet: avisa cuando un punto dependa de hechos recientes.")
     )
+    instr_equipo = ""
+    if EQUIPO in seleccion:
+        instr_equipo = (
+            " En equipo directivo usa los datos de insiders, acciones y retribución que te paso. "
+            "Acciones: di si lo que tienen los directivos (n.º de acciones, % del capital y valor) supone "
+            "un compromiso real con la empresa. "
+            "Trayectoria previa del CEO y del CFO: di en qué empresas estuvieron antes y si las gestionaron "
+            "bien o mal, con hechos concretos (resultados, evolución en bolsa, deuda, quiebras, polémicas); "
+            "si no encuentras información fiable, dilo. "
+            "Sueldos: compáralos con los ingresos y el beneficio y di claramente si te parecen exagerados "
+            "y si van ligados a resultados."
+        )
     pregunta = (
         "Analiza ÚNICAMENTE lo siguiente de esta empresa (no añadas otros bloques):\n"
         + "\n".join(lineas)
         + "\n\nFormato: un encabezado «### » por bloque; dentro, cada criterio en negrita con 2-3 frases y "
-        "al final de cada criterio «→ Favorable», «→ Neutral» o «→ Desfavorable». "
-        "En equipo directivo usa los datos de insiders que te paso (no comentes sueldos ni n.º de acciones: "
-        "el usuario ya los ve en la app)."
+        "al final de cada criterio «→ Favorable», «→ Neutral» o «→ Desfavorable»."
+        + instr_equipo
         + f"\n\nDatos:\n{_contexto(datos, resultados, notas, seleccion)}"
     )
 

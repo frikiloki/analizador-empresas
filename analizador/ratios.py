@@ -316,7 +316,7 @@ def analizar(datos: DatosEmpresa, indice: pd.Series, p: Parametros | None = None
         r.append(_sin_datos("7", "Precio vs BPA", "Precio muy por debajo de la línea de BPA"))
 
     # 8. Endeudamiento
-    deuda_neta = _ultimo(df, "total_debt") - (_ultimo(df, "cash") if pd.notna(_ultimo(df, "cash")) else 0)
+    deuda_neta = _ultimo(df, "total_debt") - _cero(_ultimo(df, "cash"))
     nd_ebitda = _div(deuda_neta, _ultimo(df, "ebitda"))
     if pd.isna(nd_ebitda):
         r.append(_sin_datos("8", "Deuda neta / EBITDA", "< 2"))
@@ -329,8 +329,8 @@ def analizar(datos: DatosEmpresa, indice: pd.Series, p: Parametros | None = None
             est, com = AVISO, "Zona intermedia (2-3)."
         else:
             est, com = MAL, "Posibles problemas financieros."
-        r.append(Resultado("8", "Deuda neta / EBITDA", _veces(nd_ebitda), "< 0 sin riesgo · < 2 buena · > 3 problemas", est,
-                           com + " (Tu tabla dice «interest expenses»; por los umbrales se ha usado EBITDA.)"))
+        r.append(Resultado("8", "Deuda neta / EBITDA", _veces(nd_ebitda),
+                           "< 0 sin riesgo · < 2 buena · > 3 problemas", est, com))
     nd_eq = _div(deuda_neta, _ultimo(df, "equity"))
     if pd.isna(nd_eq):
         r.append(_sin_datos("8", "Deuda neta / Equity", "≤ 1"))
