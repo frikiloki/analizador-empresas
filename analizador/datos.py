@@ -44,6 +44,7 @@ class DatosEmpresa:
     directivos: pd.DataFrame = field(default_factory=pd.DataFrame)
     insiders: pd.DataFrame = field(default_factory=pd.DataFrame)
     insiders_resumen: pd.DataFrame = field(default_factory=pd.DataFrame)
+    acciones_directivos: pd.DataFrame = field(default_factory=pd.DataFrame)  # acciones de cada directivo
     accionistas: dict = field(default_factory=dict)  # % insiders, % instituciones
     institucionales: pd.DataFrame = field(default_factory=pd.DataFrame)
     avisos: list = field(default_factory=list)
@@ -317,6 +318,26 @@ def _yf_precios(tk, anios: int = 11) -> pd.Series:
         return pd.Series(dtype=float)
 
 
+def _yf_acciones_directivos(tk) -> pd.DataFrame:
+    """Acciones que tiene cada directivo y consejero (Yahoo: insider roster, sobre todo EE. UU.)."""
+    try:
+        ro = tk.insider_roster_holders
+    except Exception:
+        return pd.DataFrame()
+    if ro is None or ro.empty:
+        return pd.DataFrame()
+    cols = {"Name": "Nombre", "Position": "Cargo", "Shares Owned Directly": "Acciones directas",
+            "Shares Owned Indirectly": "Acciones indirectas", "Latest Transaction Date": "Última operación"}
+    ro = ro[[c for c in cols if c in ro]].rename(columns=cols)
+    num = [c for c in ("Acciones directas", "Acciones indirectas") if c in ro]
+    if not num:
+        return pd.DataFrame()
+    for c in num:
+        ro[c] = pd.to_numeric(ro[c], errors="coerce")
+    ro["Acciones totales"] = ro[num].sum(axis=1, min_count=1)
+    return ro.sort_values("Acciones totales", ascending=False).reset_index(drop=True)
+
+
 def _yf_insiders(tk, datos: DatosEmpresa) -> None:
     try:
         t = tk.insider_transactions
@@ -335,6 +356,10 @@ def _yf_insiders(tk, datos: DatosEmpresa) -> None:
         r = tk.insider_purchases
         if r is not None and not r.empty:
             datos.insiders_resumen = r
+    except Exception:
+        pass
+    try:
+        datos.acciones_directivos = _yf_acciones_directivos(tk)
     except Exception:
         pass
     try:
@@ -376,6 +401,13 @@ def _limpiar(df: pd.DataFrame) -> pd.DataFrame:
     df.index.name = "Año"
     df = df[~df.index.duplicated(keep="last")]
     return df
+
+
+def _numero(v):
+    """Yahoo a veces da las cifras como {"raw": 123, "fmt": "123"}."""
+    if isinstance(v, dict):
+        v = v.get("raw")
+    return v
 
 
 def obtener_datos(ticker: str, clave_fmp: str | None) -> DatosEmpresa:
@@ -433,17 +465,24 @@ def obtener_datos(ticker: str, clave_fmp: str | None) -> DatosEmpresa:
         for k in ("pct_insiders", "pct_instituciones"):
             if k not in datos.accionistas and perfil_yf.get(k) is not None:
                 datos.accionistas[k] = float(perfil_yf[k])
-        if datos.directivos.empty:
+        sin_sueldos = ("Retribución" not in datos.directivos
+                       or pd.to_numeric(datos.directivos["Retribución"].map(_numero), errors="coerce").fillna(0).sum() == 0)
+        if datos.directivos.empty or sin_sueldos:
             try:
                 oficiales = (tk.info or {}).get("companyOfficers", [])
                 if oficiales:
                     df = pd.DataFrame(oficiales)
                     cols = {"name": "Nombre", "title": "Cargo", "totalPay": "Retribución",
                             "yearBorn": "Año nac."}
-                    datos.directivos = df[[c for c in cols if c in df]].rename(columns=cols)
+                    df = df[[c for c in cols if c in df]].rename(columns=cols)
+                    if datos.directivos.empty or "Retribución" in df:
+                        datos.directivos = df
             except Exception:
                 pass
 
+    if "Retribución" in datos.directivos:
+        datos.directivos["Retribución"] = pd.to_numeric(datos.directivos["Retribución"].map(_numero),
+                                                        errors="coerce")
     return datos
 
 
