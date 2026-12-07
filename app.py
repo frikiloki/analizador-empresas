@@ -119,6 +119,26 @@ def fmt_millones(x, divisa=""):
     return f"{x / 1e6:,.0f} M {divisa}".replace(",", ".")
 
 
+def fmt_importe(x, divisa=""):
+    """Como fmt_millones, pero con decimales para importes pequeños (sueldos)."""
+    if x is None or pd.isna(x):
+        return "—"
+    x = float(x)
+    if abs(x) >= 1e9:
+        return fmt_millones(x, divisa)
+    if abs(x) >= 1e6:
+        return f"{x / 1e6:,.1f} M {divisa}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return f"{x / 1e3:,.0f} mil {divisa}".replace(",", ".")
+
+
+def fmt_entero(x):
+    return "—" if x is None or pd.isna(x) else f"{float(x):,.0f}".replace(",", ".")
+
+
+def fmt_pct(x, dec=2):
+    return "—" if x is None or pd.isna(x) else f"{float(x) * 100:.{dec}f} %".replace(".", ",")
+
+
 # ---------------------------------------------------------------------------
 # Barra lateral
 # ---------------------------------------------------------------------------
@@ -358,6 +378,49 @@ with tab_cuali:
                 st.markdown("✅ Predominan las compras: señal de confianza de los directivos.")
         else:
             st.caption("Sin datos de operaciones de insiders para este ticker.")
+
+    # 4. Equipo directivo: acciones de cada directivo y sueldos frente a ingresos
+    d1, d2 = st.columns([3, 2])
+    with d1:
+        st.markdown("**4. Número de acciones de los directivos**")
+        acc_dir = cual.acciones_directivos(datos)
+        if not acc_dir.empty:
+            vista = pd.DataFrame({"Nombre": acc_dir.get("Nombre"), "Cargo": acc_dir.get("Cargo")})
+            for col_ in ("Acciones directas", "Acciones indirectas", "Acciones totales"):
+                if col_ in acc_dir:
+                    vista[col_] = acc_dir[col_].map(fmt_entero)
+            if "% del capital" in acc_dir:
+                vista["% del capital"] = acc_dir["% del capital"].map(lambda x: fmt_pct(x, 3))
+            if "Valor aprox." in acc_dir:
+                vista["Valor aprox."] = acc_dir["Valor aprox."].map(lambda x: fmt_importe(x, divisa))
+            st.dataframe(vista.head(15), use_container_width=True, hide_index=True)
+            total_acc = acc_dir["Acciones totales"].sum()
+            texto_tot = f"Entre todos: {fmt_entero(total_acc)} acciones"
+            if "% del capital" in acc_dir:
+                texto_tot += f" ({fmt_pct(acc_dir['% del capital'].sum(), 2)} del capital)"
+            if "Valor aprox." in acc_dir:
+                texto_tot += f", unos {fmt_importe(acc_dir['Valor aprox.'].sum(), divisa)}"
+            st.caption(texto_tot + ". Fuente: Yahoo Finance (últimas declaraciones de cada directivo).")
+        else:
+            st.caption("Sin datos de acciones por directivo para este ticker "
+                       "(Yahoo Finance solo los da, sobre todo, para empresas de EE. UU.).")
+    with d2:
+        st.markdown("**4. Sueldo de los directivos frente a los ingresos**")
+        ret = cual.retribucion_directivos(datos)
+        if ret["hay_datos"]:
+            s1, s2, s3 = st.columns(3)
+            s1.metric("Sueldos (total)", fmt_importe(ret["total"], divisa),
+                      help=f"Suma de los {ret['n']} directivos con dato de retribución.")
+            s2.metric("% de los ingresos", fmt_pct(ret["pct_ventas"], 3))
+            s3.metric("% del beneficio", fmt_pct(ret["pct_beneficio"], 2))
+            st.markdown(f"{ICONOS[ret['estado']]} {ret['texto']}")
+            st.caption("Referencia: hasta 0,5 % de las ventas razonable · 0,5-2 % algo alto · más del 2 % exagerado.")
+            if ret["divisa_distinta"]:
+                st.caption("⚠️ Los sueldos vienen en otra divisa que las cuentas: el porcentaje es aproximado.")
+        else:
+            st.caption("Sin datos de retribución de los directivos para este ticker.")
+        st.caption("La trayectoria previa del CEO y del CFO la analiza la IA: marca «4. Equipo directivo» "
+                   "más abajo con «Buscar en internet» activado.")
 
     if not datos.directivos.empty:
         with st.expander("Directivos y retribución"):
