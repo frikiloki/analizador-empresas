@@ -88,3 +88,41 @@ def test_avisa_si_el_flujo_de_caja_es_irregular():
     assert not v.supuestos_dudosos(e.anual)
     e.anual["fcf"] = [90.0, 90.0, 90.0, 90.0, 20.0]
     assert v.supuestos_dudosos(e.anual)
+
+
+def comparable(precio, **cambios):
+    e = empresa(**cambios)
+    e.perfil.update(precio=precio, market_cap=None)
+    return e
+
+
+def test_comparables_identicos_devuelven_su_precio():
+    x = v.valorar_comparables(empresa(), [comparable(30.0), comparable(30.0)], supuestos())
+    assert x.detalle["Valor por acción"].tolist() == pytest.approx([30, 30, 30])
+    assert x.objetivo == pytest.approx(24)
+
+
+def test_comparables_usa_la_mediana_y_no_la_media():
+    x = v.valorar_comparables(empresa(), [comparable(p) for p in (10.0, 20.0, 300.0)], supuestos())
+    assert x.valor == pytest.approx(20)
+
+
+def test_comparables_en_la_divisa_de_cotizacion():
+    e = empresa("USD", "TWD")
+    e.cambio = pd.Series(30.0, e.precios.index)
+    x = v.valorar_comparables(e, [comparable(30.0), comparable(30.0)], supuestos())
+    assert x.valor == pytest.approx(1)
+
+
+def test_comparables_insuficientes_o_con_perdidas():
+    pierde = [comparable(30.0, eps_diluted=-1.0, ebitda=-1.0, fcf=-1.0) for _ in range(2)]
+    for lista in ([], [comparable(30.0)], pierde):
+        x = v.valorar_comparables(empresa(), lista, supuestos())
+        assert np.isnan(x.objetivo) and x.motivo
+
+
+def test_comparables_bancos_solo_per():
+    e = empresa()
+    e.perfil["industria"] = "Banks - Diversified"
+    x = v.valorar_comparables(e, [comparable(30.0), comparable(30.0)], supuestos())
+    assert x.detalle.index.tolist() == ["PER"]
