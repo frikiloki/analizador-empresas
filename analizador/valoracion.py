@@ -8,7 +8,7 @@ divisa en la que cotiza la empresa.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 import pandas as pd
@@ -22,6 +22,7 @@ MIN_ANIOS = 3           # años de histórico necesarios para fiarse de una medi
 WACC_MINIMO = 0.07      # un WACC más bajo (betas muy pequeñas) dispara el valor
 DIFERENCIA_MINIMA = 0.02  # entre la tasa de descuento y el crecimiento perpetuo
 LIMITES_CRECIMIENTO = (-0.05, 0.12)
+DIFERENCIA_GRANDE = 0.30  # entre los dos métodos: a partir de aquí la app explica por qué
 
 # Actividades en las que la deuda es parte del negocio: ni el EV ni el FCF sirven para valorarlas
 _FINANCIERAS = ("bank", "insurance", "mortgage")
@@ -152,6 +153,33 @@ def valorar_dcf(datos: DatosEmpresa, s: Supuestos) -> Valoracion:
     if valor <= 0:
         return Valoracion(motivo="La deuda supera el valor estimado del negocio.", detalle=detalle, extra=extra)
     return Valoracion(valor, valor * (1 - s.margen), detalle=detalle, extra=extra)
+
+
+def crecimiento_implicito(datos: DatosEmpresa, s: Supuestos) -> float:
+    """Crecimiento anual (años 1-5) con el que el DCF daría justo el precio actual.
+
+    Sin valor si haría falta uno fuera del rango de -20 % a 60 %."""
+    def exceso(crec: float) -> float:
+        x = valorar_dcf(datos, replace(s, crecimiento=crec))
+        if x.motivo:  # sin valor positivo: por debajo de cualquier precio si es por la deuda
+            return -1.0 if x.extra else np.nan
+        return x.valor - datos.precio
+
+    bajo, alto = -0.20, 0.60
+    if not datos.precio or not (exceso(bajo) <= 0 <= exceso(alto)):
+        return np.nan
+    for _ in range(40):
+        medio = (bajo + alto) / 2
+        bajo, alto = (medio, alto) if exceso(medio) < 0 else (bajo, medio)
+    return (bajo + alto) / 2
+
+
+def objetivo_medio(a: Valoracion, b: Valoracion) -> tuple[float, bool]:
+    """(media de los dos precios objetivo, si se diferencian mucho). Sin valor si falta alguno."""
+    if pd.isna(a.objetivo) or pd.isna(b.objetivo):
+        return np.nan, False
+    menor, mayor = sorted((a.objetivo, b.objetivo))
+    return (menor + mayor) / 2, bool(mayor > menor * (1 + DIFERENCIA_GRANDE))
 
 
 def sensibilidad_dcf(datos: DatosEmpresa, s: Supuestos) -> pd.DataFrame:

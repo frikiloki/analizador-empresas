@@ -264,7 +264,7 @@ st.caption(" · ".join(str(x) for x in [datos.perfil.get("sector"), datos.perfil
                                         datos.perfil.get("pais"), datos.perfil.get("bolsa"),
                                         f"Datos: {datos.fuente}"] if x))
 c = st.columns(5)
-c[0].metric("Precio", f"{datos.precio:,.2f} {divisa}" if datos.precio else "—")
+c[0].metric("Precio actual", fmt_precio(datos.precio, divisa))
 c[1].metric("Capitalización", fmt_millones(datos.market_cap, divisa))
 c[2].metric("✅ Cumple", res["ok"])
 c[3].metric("🟡 A vigilar", res["aviso"])
@@ -275,16 +275,42 @@ if pd.notna(res["puntuacion"]):
 METODOS = [("Múltiplos", val_mult), ("Flujos descontados", val_dcf)]
 
 
+obj_medio, muy_distintos = vl.objetivo_medio(val_mult, val_dcf)
+
+
+def distancia(objetivo: float) -> str:
+    dif = datos.precio / objetivo - 1
+    return (f"✅ Cotiza un {fmt_pct(-dif, 0)} por debajo de este precio." if dif <= 0
+            else f"❌ Cotiza un {fmt_pct(dif, 0)} por encima de este precio.")
+
+
 def mostrar_objetivos() -> None:
-    for col_, (metodo, v) in zip(st.columns(2), METODOS):
-        if pd.isna(v.objetivo):
-            col_.metric(f"🎯 Precio objetivo · {metodo}", "—")
-            col_.caption(v.motivo)
-            continue
-        dif = datos.precio / v.objetivo - 1
-        col_.metric(f"🎯 Precio objetivo · {metodo}", fmt_precio(v.objetivo, divisa))
-        col_.caption(f"{'✅' if dif <= 0 else '❌'} El precio actual está un {fmt_pct(abs(dif), 0)} por "
-                     f"{'debajo' if dif <= 0 else 'encima'}. Valor estimado: {fmt_precio(v.valor, divisa)}.")
+    st.markdown(f"**🎯 Precio máximo de compra** (con un margen de seguridad del {v_marg} %)")
+    cols = st.columns(3)
+    for col_, (metodo, v) in zip(cols, METODOS):
+        col_.metric(f"Por {metodo.lower()}", fmt_precio(v.objetivo, divisa))
+        col_.caption(v.motivo if pd.isna(v.objetivo) else distancia(v.objetivo))
+    if pd.notna(obj_medio):
+        cols[2].metric("Media de los dos", fmt_precio(obj_medio, divisa))
+        cols[2].caption("⚠️ Los dos métodos discrepan mucho: mira por qué en la pestaña «Precio objetivo»."
+                        if muy_distintos else distancia(obj_medio))
+
+
+def explicar_diferencia() -> None:
+    texto = ("**¿Por qué salen tan distintos?** Cada método responde a una pregunta diferente:\n"
+             "- **Múltiplos:** cuánto valdría si el mercado siguiera pagando lo que ha pagado estos años")
+    if "PER" in val_mult.detalle.index:
+        texto += f" (unas {val_mult.detalle.loc['PER', 'Mediana histórica']:.0f} veces el beneficio)"
+    texto += (".\n- **Flujos descontados:** cuánto vale el dinero que generará, si crece un "
+              f"{fmt_pct(sup.crecimiento, 1)} anual y le pides una rentabilidad del {fmt_pct(sup.tasa, 1)}.\n\n")
+    implicito = vl.crecimiento_implicito(datos, sup)
+    if pd.notna(implicito):
+        texto += (f"Para que los flujos descontados justifiquen el precio actual ({fmt_precio(datos.precio, divisa)}), "
+                  f"su flujo de caja tendría que crecer un **{fmt_pct(implicito, 1)} anual** durante 5 años. "
+                  "Si te parece imposible, la acción está cara; si te parece prudente, sube el crecimiento.")
+    else:
+        texto += "Ningún crecimiento razonable (entre −20 % y 60 % anual) lleva los flujos descontados al precio actual."
+    st.info(texto)
 
 
 mostrar_objetivos()
@@ -367,6 +393,9 @@ with tab_val:
         st.warning("El flujo de caja ha sido muy irregular o las ventas han bajado, así que los supuestos automáticos "
                    "son poco fiables, sobre todo en flujos descontados. Pon un FCF de partida y un crecimiento que "
                    "veas normales para esta empresa.")
+
+    if muy_distintos:
+        explicar_diferencia()
 
     v1, v2 = st.columns(2)
     with v1:

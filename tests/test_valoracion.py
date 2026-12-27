@@ -88,3 +88,18 @@ def test_avisa_si_el_flujo_de_caja_es_irregular():
     assert not v.supuestos_dudosos(e.anual)
     e.anual["fcf"] = [90.0, 90.0, 90.0, 90.0, 20.0]
     assert v.supuestos_dudosos(e.anual)
+
+
+def test_crecimiento_implicito_devuelve_el_precio_actual():
+    e = empresa()
+    g = v.crecimiento_implicito(e, supuestos())
+    assert v.valorar_dcf(e, supuestos(crecimiento=g)).valor == pytest.approx(e.precio, rel=1e-6)
+    e.perfil["precio"] = 1e6
+    assert np.isnan(v.crecimiento_implicito(e, supuestos()))
+
+
+def test_objetivo_medio():
+    x = lambda n: v.Valoracion(objetivo=n)
+    assert v.objetivo_medio(x(100.0), x(110.0)) == (105, False)
+    assert v.objetivo_medio(x(250.0), x(120.0)) == (185, True)
+    assert np.isnan(v.objetivo_medio(x(100.0), x(np.nan))[0])
