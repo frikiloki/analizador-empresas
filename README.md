@@ -34,6 +34,8 @@ Nunca subas las claves al repositorio.
 - Punto 16: el alfa es la rentabilidad anual de la acción menos la del índice elegido en 5 años (solo precio).
 - Punto 19: «deuda total» se interpreta como **pasivo total**.
 - Punto 20: «activo fijo» = activo no corriente.
+- Divisas: si la acción cotiza en una divisa distinta a la de sus cuentas, el precio se convierte con el tipo de cambio de cada fecha.
+- Múltiplos históricos: usan el precio del día en que cerró cada ejercicio.
 - WACC: CAPM con la beta de la empresa; la tasa libre de riesgo y la prima de mercado se ajustan en la barra lateral.
 
 Herramienta de apoyo al análisis. No es una recomendación de inversión.

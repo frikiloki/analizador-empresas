@@ -40,7 +40,11 @@ class DatosEmpresa:
     fuente: str = ""
     perfil: dict = field(default_factory=dict)
     anual: pd.DataFrame = field(default_factory=pd.DataFrame)
+    cierres: pd.Series = field(default_factory=pd.Series)  # fecha de cierre de cada ejercicio (índice: año)
     precios: pd.Series = field(default_factory=pd.Series)  # cierre diario, índice fecha
+    # Unidades de la divisa de las cuentas por cada unidad de la divisa de cotización (serie diaria).
+    # None = las dos divisas son la misma; serie vacía = hace falta convertir pero no hay tipo de cambio.
+    cambio: pd.Series | None = None
     directivos: pd.DataFrame = field(default_factory=pd.DataFrame)
     insiders: pd.DataFrame = field(default_factory=pd.DataFrame)
     insiders_resumen: pd.DataFrame = field(default_factory=pd.DataFrame)
@@ -72,6 +76,41 @@ class DatosEmpresa:
             if not acc.empty:
                 return self.precio * float(acc.iloc[-1])
         return None
+
+    # Precio y capitalización en la divisa de las cuentas: son los que hay que usar
+    # en los ratios que mezclan cotización y estados financieros.
+    @property
+    def divisa_cuentas(self) -> str:
+        return self.perfil.get("divisa_cuentas") or self.perfil.get("divisa") or ""
+
+    def _a_cuentas(self, x: float | None) -> float | None:
+        if x is None or self.cambio is None:
+            return x
+        return x * float(self.cambio.iloc[-1]) if not self.cambio.empty else None
+
+    @property
+    def precio_cuentas(self) -> float | None:
+        return self._a_cuentas(self.precio)
+
+    @property
+    def market_cap_cuentas(self) -> float | None:
+        return self._a_cuentas(self.market_cap)
+
+    @property
+    def precios_cuentas(self) -> pd.Series:
+        p = self.precios.dropna()
+        if self.cambio is None or p.empty:
+            return p
+        if self.cambio.empty:
+            return pd.Series(dtype=float)
+        c = self.cambio.reindex(self.cambio.index.union(p.index)).ffill().reindex(p.index)
+        return (p * c).dropna()
+
+    @property
+    def completo(self) -> bool:
+        """False si falta algo esencial, normalmente por un fallo pasajero de la descarga."""
+        return not (self.anual.empty or self.precios.empty or not self.perfil.get("divisa_cuentas")
+                    or (self.cambio is not None and self.cambio.empty))
 
 
 # ---------------------------------------------------------------------------
@@ -126,12 +165,13 @@ def _fmp_estado(ruta: str, clave: str, ticker: str) -> list:
 # FMP
 # ---------------------------------------------------------------------------
 
-def _fmp_anual(ticker: str, clave: str) -> pd.DataFrame:
+def _fmp_anual(ticker: str, clave: str) -> tuple[pd.DataFrame, pd.Series, str | None]:
+    """Devuelve (cuentas anuales, fechas de cierre, divisa de las cuentas)."""
     inc = _fmp_estado("income-statement", clave, ticker)
     bal = _fmp_estado("balance-sheet-statement", clave, ticker)
     cf = _fmp_estado("cash-flow-statement", clave, ticker)
     if not inc or not bal:
-        return pd.DataFrame()
+        return pd.DataFrame(), pd.Series(dtype="datetime64[ns]"), None
 
     filas: dict[str, dict] = {}
 
@@ -176,7 +216,7 @@ def _fmp_anual(ticker: str, clave: str) -> pd.DataFrame:
 
     df = pd.DataFrame.from_dict(filas, orient="index")
     df.index = pd.to_datetime(df.index)
-    return _limpiar(df)
+    return *_limpiar(df), inc[0].get("reportedCurrency")
 
 
 def _fmp_perfil(ticker: str, clave: str) -> dict:
@@ -258,7 +298,7 @@ _YF_MAPA = {
 }
 
 
-def _yf_anual(tk) -> pd.DataFrame:
+def _yf_anual(tk) -> tuple[pd.DataFrame, pd.Series]:
     tablas = []
     for nombre in ("income_stmt", "balance_sheet", "cashflow"):
         try:
@@ -268,7 +308,7 @@ def _yf_anual(tk) -> pd.DataFrame:
         except Exception:
             pass
     if not tablas:
-        return pd.DataFrame()
+        return pd.DataFrame(), pd.Series(dtype="datetime64[ns]")
     todo = pd.concat(tablas)
     todo = todo[~todo.index.duplicated()]
     df = pd.DataFrame(index=pd.to_datetime(todo.columns))
@@ -299,7 +339,8 @@ def _yf_perfil(tk) -> dict:
         "descripcion": i.get("longBusinessSummary"),
         "ceo": next((o.get("name") for o in i.get("companyOfficers", []) if "CEO" in (o.get("title") or "")), None),
         "pais": i.get("country"),
-        "divisa": i.get("financialCurrency") or i.get("currency"),
+        "divisa": i.get("currency"),  # divisa de cotización
+        "divisa_cuentas": i.get("financialCurrency"),
         "bolsa": i.get("exchange"),
         "empleados": i.get("fullTimeEmployees"),
         "web": i.get("website"),
@@ -384,7 +425,8 @@ def _yf_insiders(tk, datos: DatosEmpresa) -> None:
 # Punto de entrada
 # ---------------------------------------------------------------------------
 
-def _limpiar(df: pd.DataFrame) -> pd.DataFrame:
+def _limpiar(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.Series]:
+    """Devuelve las cuentas con el año como índice y la fecha de cierre de cada ejercicio."""
     for c in COLUMNAS:
         if c not in df:
             df[c] = np.nan
@@ -397,10 +439,67 @@ def _limpiar(df: pd.DataFrame) -> pd.DataFrame:
     df["capex"] = -df["capex"].abs()
     df["fcf"] = df["fcf"].fillna(df["cfo"] + df["capex"])
     df["total_debt"] = df["total_debt"].fillna(0.0)
+    cierres = pd.Series(df.index, index=df.index.year)
     df.index = df.index.year
     df.index.name = "Año"
     df = df[~df.index.duplicated(keep="last")]
-    return df
+    return df, cierres[~cierres.index.duplicated(keep="last")]
+
+
+# Bolsas que cotizan en céntimos de su divisa (Londres en peniques, por ejemplo)
+_DIVISAS_MENORES = {"GBp": "GBP", "GBX": "GBP", "ZAc": "ZAR", "ZAC": "ZAR", "ILA": "ILS", "ILa": "ILS"}
+
+
+def _tipo_cambio(origen: str, destino: str, clave_fmp: str | None) -> pd.Series:
+    """Serie diaria: cuántas unidades de `destino` vale una de `origen`."""
+    try:
+        import yfinance as yf
+        s = _yf_precios(yf.Ticker(f"{origen}{destino}=X")).dropna()
+        if not s.empty:
+            return s
+    except Exception:
+        pass
+    if clave_fmp:
+        try:
+            return _fmp_precios(f"{origen}{destino}", clave_fmp).dropna()
+        except Exception:
+            pass
+    return pd.Series(dtype=float)
+
+
+def _ajustar_divisas(datos: DatosEmpresa, clave_fmp: str | None) -> None:
+    """Pasa los precios en céntimos a la divisa principal y busca el tipo de cambio si las
+    cuentas están en otra divisa."""
+    p = datos.perfil
+    menor = p.get("divisa") in _DIVISAS_MENORES
+    if menor:
+        p["divisa"] = _DIVISAS_MENORES[p["divisa"]]
+        if p.get("precio"):
+            p["precio"] = float(p["precio"]) / 100
+        datos.precios = datos.precios / 100
+
+    cotiza, cuentas = p.get("divisa"), p.get("divisa_cuentas")
+    if not cotiza or not cuentas:
+        datos.avisos.append("No se ha podido confirmar en qué divisa están el precio y las cuentas: si son "
+                            "distintas, el PER y los demás múltiplos no son fiables.")
+    elif cotiza != cuentas:
+        datos.cambio = _tipo_cambio(cotiza, cuentas, clave_fmp)
+        if datos.cambio.empty:
+            datos.avisos.append(f"Cotiza en {cotiza} y presenta cuentas en {cuentas}, pero no se ha podido descargar "
+                                "el tipo de cambio: no se calculan los múltiplos.")
+        else:
+            datos.avisos.append(f"Cotiza en {cotiza} y presenta cuentas en {cuentas}: los múltiplos se calculan "
+                                f"convirtiendo el precio (1 {cotiza} = {float(datos.cambio.iloc[-1]):.4g} {cuentas}).")
+
+    # Comprobación: la capitalización publicada debe parecerse a precio x acciones
+    acc = datos.anual["shares_diluted"].dropna()
+    if p.get("market_cap") and datos.precio and not acc.empty and float(acc.iloc[-1]) > 0:
+        rel = float(p["market_cap"]) / (datos.precio * float(acc.iloc[-1]))
+        if menor and 30 < rel < 300:  # la capitalización también venía en céntimos
+            p["market_cap"] = float(p["market_cap"]) / 100
+        elif rel > 1.8 or rel < 0.55:
+            datos.avisos.append("La capitalización no cuadra con precio × acciones (puede ser un ADR que agrupa varias "
+                                "acciones o una empresa con varias clases): comprueba el PER con otra fuente.")
 
 
 def _numero(v):
@@ -424,9 +523,10 @@ def obtener_datos(ticker: str, clave_fmp: str | None) -> DatosEmpresa:
     if clave_fmp:
         try:
             datos.perfil = _fmp_perfil(ticker, clave_fmp)
-            datos.anual = _fmp_anual(ticker, clave_fmp)
+            datos.anual, datos.cierres, divisa_cuentas = _fmp_anual(ticker, clave_fmp)
             if not datos.anual.empty:
                 datos.fuente = "Financial Modeling Prep"
+                datos.perfil["divisa_cuentas"] = divisa_cuentas
         except Exception as e:
             datos.avisos.append(f"FMP: {e}")
         if datos.fuente:
@@ -445,7 +545,7 @@ def obtener_datos(ticker: str, clave_fmp: str | None) -> DatosEmpresa:
     if tk is not None:
         perfil_yf = _yf_perfil(tk)
         if not datos.fuente:
-            datos.anual = _yf_anual(tk)
+            datos.anual, datos.cierres = _yf_anual(tk)
             if not datos.anual.empty:
                 datos.fuente = "Yahoo Finance"
                 if datos.perfil == {} or not datos.perfil.get("nombre"):
@@ -461,6 +561,11 @@ def obtener_datos(ticker: str, clave_fmp: str | None) -> DatosEmpresa:
                 datos.perfil[k] = v
         if datos.precios.empty:
             datos.precios = _yf_precios(tk)
+        if not datos.perfil.get("divisa"):
+            try:
+                datos.perfil["divisa"] = tk.history_metadata.get("currency")
+            except Exception:
+                pass
         _yf_insiders(tk, datos)
         for k in ("pct_insiders", "pct_instituciones"):
             if k not in datos.accionistas and perfil_yf.get(k) is not None:
@@ -483,6 +588,8 @@ def obtener_datos(ticker: str, clave_fmp: str | None) -> DatosEmpresa:
     if "Retribución" in datos.directivos:
         datos.directivos["Retribución"] = pd.to_numeric(datos.directivos["Retribución"].map(_numero),
                                                         errors="coerce")
+    if not datos.anual.empty:
+        _ajustar_divisas(datos, clave_fmp)
     return datos
 
 

@@ -122,7 +122,7 @@ def retribucion_directivos(datos: DatosEmpresa) -> dict:
     beneficio = _ultimo(datos.anual, "net_income")
     pct_v = total / ventas if pd.notna(ventas) and ventas > 0 else np.nan
     pct_b = total / beneficio if pd.notna(beneficio) and beneficio > 0 else np.nan
-    divisa = datos.perfil.get("divisa")
+    divisa = datos.divisa_cuentas
     if "Divisa" in d and divisa:
         divs = {str(x) for x in d.loc[pagos.index, "Divisa"].dropna()}
         out["divisa_distinta"] = bool(divs) and divs != {divisa}
@@ -209,7 +209,7 @@ def _contexto(datos: DatosEmpresa, resultados, notas: dict, seleccion: dict) -> 
         ret = retribucion_directivos(datos)
         if ret["hay_datos"]:
             ctx["retribucion_directivos"] = {
-                "total": ret["total"], "n_directivos_con_dato": ret["n"], "divisa_cuentas": p.get("divisa"),
+                "total": ret["total"], "n_directivos_con_dato": ret["n"], "divisa_cuentas": datos.divisa_cuentas,
                 "ventas_ultimo_ejercicio": ret["ventas"], "beneficio_neto_ultimo_ejercicio": ret["beneficio"],
                 "pct_sobre_ventas": ret["pct_ventas"], "pct_sobre_beneficio": ret["pct_beneficio"],
             }
@@ -245,7 +245,7 @@ def estimar_coste(seleccion: dict, modelo: str, buscar: bool, max_busquedas: int
     p_in, p_out = _precio_modelo(modelo)
     n = _n_criterios(seleccion)
     tok_in = 1500 + 400 * len(seleccion)
-    tok_out = 180 * n + 150
+    tok_out = 180 * n + 150 + 1500  # respuesta + lo que el modelo razona antes de responder (aproximado)
     coste = tok_in / 1e6 * p_in + tok_out / 1e6 * p_out
     if buscar and busqueda_util(seleccion):
         b = min(max_busquedas, 1 + len(seleccion))
@@ -307,12 +307,15 @@ def analisis_ia(datos: DatosEmpresa, resultados, notas: dict, clave: str, selecc
     mensajes = [{"role": "user", "content": pregunta}]
     herramientas = ([{"type": "web_search_20250305", "name": "web_search", "max_uses": max_busquedas}]
                     if buscar else [])
-    max_tokens = min(6000, 400 + 350 * _n_criterios(seleccion))
+    # El modelo razona antes de responder y ese razonamiento también gasta de este límite: si es
+    # bajo, la respuesta sale cortada o vacía. Es un tope; solo se paga lo que se usa.
+    max_tokens = 16000
 
     textos, fuentes = [], []
     busquedas, tok_in, tok_out = 0, 0, 0
     for _ in range(4):  # la búsqueda puede pausar el turno; se continúa hasta terminar
-        kwargs = dict(model=modelo, max_tokens=max_tokens, system=sistema, messages=mensajes)
+        kwargs = dict(model=modelo, max_tokens=max_tokens, system=sistema, messages=mensajes,
+                      output_config={"effort": "medium"})
         if herramientas:
             kwargs["tools"] = herramientas
         resp = cliente.messages.create(**kwargs)
@@ -334,7 +337,12 @@ def analisis_ia(datos: DatosEmpresa, resultados, notas: dict, clave: str, selecc
 
     p_in, p_out = _precio_modelo(modelo)
     coste = tok_in / 1e6 * p_in + tok_out / 1e6 * p_out + busquedas * 0.01
-    return {"texto": "".join(textos), "fuentes": fuentes, "busquedas": busquedas, "coste": coste,
+    texto = "".join(textos)
+    if resp.stop_reason in ("max_tokens", "pause_turn"):
+        texto += "\n\n⚠️ **Respuesta incompleta:** se ha cortado antes de terminar. Prueba con menos criterios."
+    elif resp.stop_reason == "refusal":
+        texto += "\n\n⚠️ **Respuesta incompleta:** el modelo no ha querido responder a esta petición."
+    return {"texto": texto, "fuentes": fuentes, "busquedas": busquedas, "coste": coste,
             "seleccion": seleccion, "modelo": modelo, "fecha": pd.Timestamp.today().strftime("%Y-%m-%d %H:%M")}
 
 

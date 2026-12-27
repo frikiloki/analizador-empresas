@@ -117,6 +117,7 @@ def crear_registro(datos, resultados, resumen: dict, metricas: dict, notas: dict
         "nombre": datos.nombre,
         "fuente": datos.fuente,
         "divisa": datos.perfil.get("divisa"),
+        "divisa_cuentas": datos.divisa_cuentas,
         "precio": datos.precio,
         "market_cap": datos.market_cap,
         "resumen": {k: (None if v != v else v) for k, v in resumen.items()},  # NaN -> None

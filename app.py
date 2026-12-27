@@ -100,14 +100,52 @@ def texto_ia_completo(lista: list) -> str:
     return "\n\n---\n\n".join(partes)
 
 
-@st.cache_data(ttl=12 * 3600, show_spinner=False)
-def cargar(ticker: str):
+# Las descargas buenas se guardan 12 horas. Si falta algo (Yahoo o FMP fallan un momento), solo
+# 2 minutos: Streamlit no guarda en caché una función que termina con una excepción.
+class DescargaIncompleta(Exception):
+    def __init__(self, contenido):
+        super().__init__("Descarga incompleta")
+        self.contenido = contenido
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def _descargar(ticker: str):
     return obtener_datos(ticker, CLAVE_FMP)
 
 
 @st.cache_data(ttl=12 * 3600, show_spinner=False)
-def cargar_indice(simbolo: str):
+def _cargar_completo(ticker: str):
+    d = _descargar(ticker)
+    if not d.completo:
+        raise DescargaIncompleta(d)
+    return d
+
+
+def cargar(ticker: str):
+    try:
+        return _cargar_completo(ticker)
+    except DescargaIncompleta as e:
+        return e.contenido
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def _descargar_indice(simbolo: str):
     return precios_indice(simbolo, CLAVE_FMP)
+
+
+@st.cache_data(ttl=12 * 3600, show_spinner=False)
+def _cargar_indice_completo(simbolo: str):
+    s = _descargar_indice(simbolo)
+    if s.empty:
+        raise DescargaIncompleta(s)
+    return s
+
+
+def cargar_indice(simbolo: str):
+    try:
+        return _cargar_indice_completo(simbolo)
+    except DescargaIncompleta as e:
+        return e.contenido
 
 
 def fmt_millones(x, divisa=""):
@@ -181,7 +219,8 @@ with st.spinner(f"Descargando datos de {ticker}…"):
 
 if datos.anual.empty:
     st.error(f"No he encontrado datos financieros para **{ticker}**. Revisa el ticker "
-             "(fuera de EE. UU. añade el sufijo de la bolsa, p. ej. `ITX.MC`).")
+             "(fuera de EE. UU. añade el sufijo de la bolsa, p. ej. `ITX.MC`). Si es correcto, puede ser un "
+             "fallo pasajero de la descarga: vuelve a intentarlo en un par de minutos.")
     for a in datos.avisos:
         st.caption(a)
     st.stop()
@@ -189,7 +228,8 @@ if datos.anual.empty:
 params = rt.Parametros(tasa_libre_riesgo=rf, prima_mercado=erp, per_mercado=per_m, ev_mercado=ev_m)
 resultados = rt.analizar(datos, indice, params)
 res = rt.resumen(resultados)
-divisa = datos.perfil.get("divisa") or ""
+divisa = datos.perfil.get("divisa") or ""  # la del precio
+divisa_ctas = datos.divisa_cuentas  # la de los estados financieros
 
 # ---------------------------------------------------------------------------
 # Cabecera
@@ -266,19 +306,19 @@ with tab_graf:
     # 7. Precio vs BPA
     st.subheader("7 · Precio frente a BPA")
     per_med = hist["PER"].median() if not hist.empty else np.nan
-    p = datos.precios.dropna()
+    p = datos.precios_cuentas
     if not p.empty and df["eps_diluted"].notna().any():
         fig = go.Figure()
         fig.add_trace(go.Scatter(x=p.index, y=p.values, name="Precio", line=dict(color="#1f77b4")))
         eps = df["eps_diluted"].dropna()
-        fechas = pd.to_datetime([f"{a}-12-31" for a in eps.index])
+        fechas = rt.fechas_cierre(datos).loc[eps.index].values
         if pd.notna(per_med):
             fig.add_trace(go.Scatter(x=fechas, y=eps.values * per_med, name=f"BPA × PER mediano ({per_med:.1f}x)",
                                      mode="lines+markers", line=dict(color="#2ca02c", shape="hv")))
         fig.add_trace(go.Scatter(x=fechas, y=eps.values * per_m, name=f"BPA × PER mercado ({per_m:.0f}x)",
                                  mode="lines", line=dict(color="#ff7f0e", dash="dot", shape="hv")))
         fig.update_layout(height=420, hovermode="x unified", legend=dict(orientation="h"),
-                          margin=dict(t=10, b=10), yaxis_title=divisa)
+                          margin=dict(t=10, b=10), yaxis_title=divisa_ctas)
         st.plotly_chart(fig, use_container_width=True)
         st.caption("Cuando el precio (azul) queda muy por debajo de la línea de BPA (verde), puede haber oportunidad.")
 
@@ -290,7 +330,7 @@ with tab_graf:
                        ("fcf", "FCF")]:
             fig.add_trace(go.Bar(x=df.index, y=df[c_] / 1e6, name=n_))
         fig.update_layout(height=380, barmode="group", legend=dict(orientation="h"), margin=dict(t=10, b=10),
-                          yaxis_title=f"M {divisa}")
+                          yaxis_title=f"M {divisa_ctas}")
         st.plotly_chart(fig, use_container_width=True)
     with col2:
         st.subheader("3 · Márgenes y rentabilidad")
@@ -298,7 +338,7 @@ with tab_graf:
         fig = go.Figure()
         for serie, n_ in [(df["operating_income"] / df["revenue"], "Margen operativo"),
                           (df["net_income"] / df["revenue"], "Margen neto"),
-                          (df["net_income"] / df["equity"], "ROE"), (roic, "ROIC")]:
+                          (rt.roe_serie(df), "ROE"), (roic, "ROIC")]:
             fig.add_trace(go.Scatter(x=df.index, y=serie * 100, name=n_, mode="lines+markers"))
         fig.add_hline(y=15, line_dash="dot", line_color="grey", annotation_text="15 %")
         fig.update_layout(height=380, legend=dict(orientation="h"), margin=dict(t=10, b=10), yaxis_title="%")
@@ -409,7 +449,7 @@ with tab_cuali:
         ret = cual.retribucion_directivos(datos)
         if ret["hay_datos"]:
             s1, s2, s3 = st.columns(3)
-            s1.metric("Sueldos (total)", fmt_importe(ret["total"], divisa),
+            s1.metric("Sueldos (total)", fmt_importe(ret["total"], divisa_ctas),
                       help=f"Suma de los {ret['n']} directivos con dato de retribución.")
             s2.metric("% de los ingresos", fmt_pct(ret["pct_ventas"], 3))
             s3.metric("% del beneficio", fmt_pct(ret["pct_beneficio"], 2))
@@ -482,6 +522,8 @@ with tab_cuali:
                         st.error(f"No se ha podido generar el análisis: {e}")
                 if resultado_ia and resultado_ia.get("texto"):
                     lista_ia.insert(0, resultado_ia)
+                elif resultado_ia:
+                    st.error("La IA ha devuelto una respuesta vacía. Vuelve a intentarlo o elige menos criterios.")
 
         if lista_ia:
             total = sum(x.get("coste", 0) for x in lista_ia)
@@ -644,7 +686,7 @@ with tab_hist:
 # Datos
 # ---------------------------------------------------------------------------
 with tab_datos:
-    st.caption(f"Fuente: {datos.fuente}. Cifras en {divisa}.")
+    st.caption(f"Fuente: {datos.fuente}. Cifras en {divisa_ctas}.")
     nombres = {
         "revenue": "Ventas", "operating_income": "Operating income", "ebit": "EBIT", "ebitda": "EBITDA",
         "net_income": "Beneficio neto", "eps_diluted": "BPA diluido", "shares_diluted": "Acciones diluidas",
@@ -660,5 +702,5 @@ with tab_datos:
                  use_container_width=True)
     hist = rt.historico_multiplos(datos)
     if not hist.empty:
-        st.markdown("**Múltiplos a cierre de cada año**")
+        st.markdown("**Múltiplos a cierre de cada ejercicio**")
         st.dataframe(hist.T.style.format("{:,.2f}", na_rep="—"), use_container_width=True)
