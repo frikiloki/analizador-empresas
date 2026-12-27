@@ -241,14 +241,13 @@ divisa_ctas = datos.divisa_cuentas  # la de los estados financieros
 
 # Supuestos de la valoración. Se leen aquí para que la cabecera y el guardado usen los mismos valores
 # que la pestaña «Precio objetivo». Si cambia el valor automático, cambia la clave y se vuelve a él.
-auto = vl.supuestos_automaticos(datos, params)
-
-
 def _supuesto(nombre: str, automatico: float) -> tuple[str, float]:
     clave = f"val_{nombre}_{ticker}_{automatico}"
     return clave, st.session_state.setdefault(clave, automatico)
 
 
+k_beta, v_beta = _supuesto("beta", round(float(np.clip(rt.beta_datos(datos), 0, 3)), 2))
+auto = vl.supuestos_automaticos(datos, params, v_beta)
 k_fcf, v_fcf = _supuesto("fcf", round(auto.fcf_base / 1e6, 1) if pd.notna(auto.fcf_base) else 0.0)
 k_crec, v_crec = _supuesto("crec", round(auto.crecimiento * 100, 1))
 k_tasa, v_tasa = _supuesto("tasa", round(auto.tasa * 100, 1))
@@ -270,6 +269,8 @@ if lista_comp:
             else:
                 comparables.append(d)
 val_comp = vl.valorar_comparables(datos, comparables, sup)
+escenarios = vl.escenarios_dcf(datos, sup)
+crec_implicito = vl.crecimiento_implicito(datos, sup)
 
 # ---------------------------------------------------------------------------
 # Cabecera
@@ -320,7 +321,11 @@ if g1.button("💾 Guardar análisis", use_container_width=True,
                               {"objetivo_multiplos": val_mult.objetivo, "objetivo_dcf": val_dcf.objetivo,
                                "valor_multiplos": val_mult.valor, "valor_dcf": val_dcf.valor,
                                "objetivo_comparables": val_comp.objetivo, "valor_comparables": val_comp.valor,
-                               "comparables": [d.ticker for d in comparables], **vars(sup)})
+                               "comparables": [d.ticker for d in comparables],
+                               "valor_dcf_malo": float(escenarios.loc["Malo", "Valor estimado"]),
+                               "valor_dcf_bueno": float(escenarios.loc["Bueno", "Valor estimado"]),
+                               "crecimiento_implicito": crec_implicito if np.isfinite(crec_implicito) else None,
+                               "beta": v_beta, **vars(sup)})
     try:
         ALMACEN.guardar(registro)
         versiones_guardadas.clear()
@@ -364,23 +369,35 @@ with tab_cuanti:
 with tab_val:
     st.write("Precio máximo al que comprar según cada método: el valor estimado de la acción menos tu margen "
              "de seguridad. Cambia los supuestos y se recalcula todo, también lo de la cabecera.")
-    e1, e2, e3, e4, e5 = st.columns(5)
+    e1, e2, e3 = st.columns(3)
+    e4, e5, e6 = st.columns(3)
     e1.number_input("Margen de seguridad (%)", 0, 60, step=5, key=k_marg,
                     help="Cuánto por debajo del valor estimado quieres comprar.")
-    e2.number_input(f"FCF de partida (M {divisa_ctas})", step=100.0, format="%.1f", key=k_fcf,
-                    help="Automático: ventas del último año × margen de FCF conjunto de los últimos 5 años, para no "
-                         "partir de un año anormal. También se usa en EV/FCF.")
+    e2.number_input(f"Flujo de partida (M {divisa_ctas})", step=100.0, format="%.1f", key=k_fcf,
+                    help="FCF antes de intereses (la deuda se resta después) y con la retribución en acciones como "
+                         "gasto. Automático: ventas del último año × margen conjunto de los últimos 5 años, para no "
+                         "partir de un año anormal. Solo se usa en flujos descontados.")
     e3.number_input("Crecimiento, años 1-5 (%)", -20.0, 40.0, step=0.5, format="%.1f", key=k_crec,
                     help="Automático: crecimiento anual de las ventas en los últimos 5 años, entre −5 % y 12 %. "
                          "Del año 6 al 10 baja poco a poco hasta el perpetuo.")
-    e4.number_input("Tasa de descuento (%)", 3.0, 25.0, step=0.1, format="%.1f", key=k_tasa,
-                    help="Automático: el WACC del punto 5, con un mínimo del 7 %.")
-    e5.number_input("Crecimiento perpetuo (%)", 0.0, 4.0, step=0.1, format="%.1f", key=k_perp,
+    e4.number_input("Beta", 0.0, 3.0, step=0.05, format="%.2f", key=k_beta,
+                    help="Riesgo de la empresa frente al mercado (1 = el mismo). La automática suele calcularse con "
+                         "cotizaciones pasadas y cambia mucho: pon la que veas razonable, por ejemplo 0,7 para un "
+                         "negocio muy predecible y 1,5 para uno muy incierto. Si la cambias, se recalcula la tasa.")
+    e5.number_input("Tasa de descuento (%)", 3.0, 25.0, step=0.1, format="%.1f", key=k_tasa,
+                    help="Automático: el WACC con la beta de al lado, con un mínimo del 7 %.")
+    e6.number_input("Crecimiento perpetuo (%)", 0.0, 4.0, step=0.1, format="%.1f", key=k_perp,
                     help="Lo que crecería para siempre a partir del año 10. Lo prudente es un 2-3 %.")
     ultimo_fcf = datos.anual["fcf"].dropna()
     if not ultimo_fcf.empty:
-        st.caption(f"FCF real del último ejercicio: {fmt_millones(ultimo_fcf.iloc[-1], divisa_ctas)}. "
+        fl = vl.flujo_empresa(datos.anual).loc[ultimo_fcf.index[-1]]
+        st.caption(f"Último ejercicio: FCF publicado {fmt_millones(fl['fcf'], divisa_ctas)}, intereses netos de "
+                   f"impuestos {fmt_millones(fl['intereses'], divisa_ctas)}, retribución en acciones "
+                   f"{fmt_millones(fl['acciones'], divisa_ctas)} → flujo {fmt_millones(fl['flujo'], divisa_ctas)}. "
                    f"Precio actual: {fmt_precio(datos.precio, divisa)}.")
+    if not vl.BETAS_HABITUALES[0] <= v_beta <= vl.BETAS_HABITUALES[1]:
+        st.warning(f"La beta ({fmt_precio(v_beta)}) está fuera de lo habitual (0,7 a 1,5) y distorsiona la tasa de descuento. "
+                   "Valora poner una que encaje con el riesgo que ves en el negocio.")
 
     if not vl.es_financiera(datos) and vl.supuestos_dudosos(datos.anual):
         st.warning("El flujo de caja ha sido muy irregular o las ventas han bajado, así que los supuestos automáticos "
@@ -410,7 +427,7 @@ with tab_val:
             st.dataframe(pd.DataFrame({"Importe": {
                 "Flujos de los próximos 10 años": fmt_millones(x["negocio"] - x["terminal"], divisa_ctas),
                 "Valor terminal (del año 11 en adelante)": fmt_millones(x["terminal"], divisa_ctas),
-                "+ Caja e inversiones a corto plazo": fmt_millones(x["caja"], divisa_ctas),
+                "+ Caja e inversiones a corto y largo plazo": fmt_millones(x["caja"], divisa_ctas),
                 "− Deuda total": fmt_millones(x["deuda"], divisa_ctas)}}), use_container_width=True)
         if pd.notna(val_dcf.valor):
             st.markdown(f"Valor estimado: **{fmt_precio(val_dcf.valor, divisa)}**  \n"
@@ -443,6 +460,24 @@ with tab_val:
                    "pasado, no el esperado. Si todo el sector está caro, este precio también saldrá alto.")
 
     if pd.notna(val_dcf.valor):
+        st.markdown("**¿Qué crecimiento descuenta el precio actual?**")
+        if np.isfinite(crec_implicito):
+            st.write(f"Para valer hoy {fmt_precio(datos.precio, divisa)}, el flujo tendría que crecer un "
+                     f"**{fmt_pct(crec_implicito, 1)} anual** los próximos 5 años y después ir bajando hasta el perpetuo. "
+                     f"Tu supuesto es {fmt_pct(sup.crecimiento, 1)}. ¿Te parece creíble?")
+        elif not np.isnan(crec_implicito):
+            lim = vl.RANGO_IMPLICITO[1 if crec_implicito > 0 else 0]
+            st.write(f"Ni creciendo un {fmt_pct(lim, 0)} anual durante 5 años se llega al precio actual."
+                     if crec_implicito > 0 else
+                     f"El precio actual queda por debajo del valor incluso si el flujo cae un {fmt_pct(-lim, 0)} anual "
+                     "durante 5 años. Comprueba que los datos sean correctos.")
+        st.markdown("**Escenarios**")
+        st.dataframe(escenarios.style.format({
+            "Crecimiento": lambda x_: fmt_pct(x_, 1), "Tasa": lambda x_: fmt_pct(x_, 1),
+            "Valor estimado": lambda x_: fmt_precio(x_, divisa),
+            "Precio objetivo": lambda x_: fmt_precio(x_, divisa)}), use_container_width=True)
+        st.caption("Malo: 3 puntos menos de crecimiento y 1 más de tasa. Bueno: al revés. Si la conclusión cambia de un "
+                   "escenario a otro, el método no te está dando una respuesta clara.")
         st.markdown("**Cómo cambia el precio objetivo por flujos descontados**")
         sens = vl.sensibilidad_dcf(datos, sup)
         sens.index = [f"Tasa {fmt_pct(i, 1)}" for i in sens.index]
@@ -860,6 +895,8 @@ with tab_datos:
         "non_current_assets": "Activo no corriente", "cfo": "Flujo de caja operativo",
         "capex": "Capex", "fcf": "FCF", "change_wc": "Variación circulante",
         "short_term_investments": "Inversiones a corto plazo",
+        "long_term_investments": "Inversiones a largo plazo", "interest_income": "Intereses cobrados",
+        "sbc": "Retribución en acciones",
     }
     st.dataframe(datos.anual.rename(columns=nombres).T.style.format("{:,.2f}", na_rep="—"),
                  use_container_width=True)

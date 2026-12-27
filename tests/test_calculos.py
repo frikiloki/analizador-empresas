@@ -16,6 +16,7 @@ def empresa(divisa="EUR", divisa_cuentas="EUR", **cambios) -> d.DatosEmpresa:
         "revenue": 1000.0, "ebitda": 200.0, "ebit": 150.0, "net_income": 100.0, "eps_diluted": 1.0,
         "shares_diluted": 100.0, "equity": 500.0, "total_debt": 300.0, "cash": 100.0, "fcf": 90.0,
         "total_assets": 1200.0, "total_liabilities": 700.0,
+        "long_term_investments": 0.0, "interest_income": 0.0, "sbc": 0.0,
     } | cambios
     dias = pd.bdate_range("2020-06-01", "2026-06-30")
     e = d.DatosEmpresa("X", "Prueba", {"divisa": divisa, "divisa_cuentas": divisa_cuentas, "precio": 20.0})

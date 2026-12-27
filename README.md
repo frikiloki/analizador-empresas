@@ -40,7 +40,7 @@ Nunca subas las claves al repositorio.
 - WACC: CAPM con la beta de la empresa; la tasa libre de riesgo y la prima de mercado se ajustan en la barra lateral.
 - Precio objetivo por múltiplos: mediana de lo que saldría con la mediana histórica de PER, EV/EBITDA y EV/FCF (mínimo 3 años). Sin proyectar crecimiento.
 - Precio objetivo por comparables: mediana de lo que saldría con la mediana actual de PER, EV/EBITDA y EV/FCF de los competidores (mínimo 2 con dato válido), aplicada al último ejercicio de la empresa. En bancos y aseguradoras, solo PER.
-- Precio objetivo por flujos descontados: 10 años de FCF más valor terminal. El FCF de partida son las ventas del último año × el margen de FCF conjunto de 5 años; crece al ritmo de las ventas (entre −5 % y 12 %) durante 5 años y baja hasta el 2,5 % perpetuo. Tasa: WACC, mínimo 7 %.
+- Precio objetivo por flujos descontados: 10 años de flujos más valor terminal, más caja e inversiones (a corto y largo plazo) y menos deuda. El flujo es el FCF más los intereses netos de impuestos (si no, la deuda se contaría dos veces) menos la retribución en acciones. El de partida son las ventas del último año × el margen conjunto de 5 años; crece al ritmo de las ventas (entre −5 % y 12 %) durante 5 años y baja hasta el 2,5 % perpetuo. Tasa: WACC, mínimo 7 %, con beta editable. Muestra además tres escenarios y el crecimiento que descuenta el precio actual.
 - El margen de seguridad es del 20 % por defecto. En bancos y aseguradoras solo se usa el PER.
 
 Herramienta de apoyo al análisis. No es una recomendación de inversión.

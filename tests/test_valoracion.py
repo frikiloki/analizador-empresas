@@ -126,3 +126,61 @@ def test_comparables_bancos_solo_per():
     e.perfil["industria"] = "Banks - Diversified"
     x = v.valorar_comparables(e, [comparable(30.0), comparable(30.0)], supuestos())
     assert x.detalle.index.tolist() == ["PER"]
+
+
+def test_ejemplo_abc_de_pablo_fernandez():
+    # "Valoración de empresas por descuento de flujos" (IESE, 2019): las acciones de ABC valen 1.642,86.
+    # Su FCF (140) resta el aumento de caja (1) y no suma la caja inicial; se hace igual para comparar.
+    e = empresa(fcf=135.0 + 150 - 9 - 180 - 1, interest_expense=60.0, pretax_income=180.0, income_tax=45.0,
+                total_debt=1000.0, cash=0.0, short_term_investments=0.0)
+    flujo = v.flujo_normalizado(e.anual)
+    assert flujo == pytest.approx(140)
+    e.perfil.update(market_cap=1642.857, beta=1.0)
+    w, _ = r.wacc(e, r.Parametros(tasa_libre_riesgo=0.04, prima_mercado=0.05))
+    assert w == pytest.approx(0.072973, abs=1e-6)
+    x = v.valorar_dcf(e, supuestos(fcf_base=flujo / 1.02, crecimiento=0.02, perpetuo=0.02, tasa=w))
+    assert x.valor * 100 == pytest.approx(1642.86, abs=0.1)
+
+
+def test_flujo_quita_intereses_cobrados_y_retribucion_en_acciones():
+    e = empresa(interest_expense=20.0, interest_income=60.0, sbc=10.0, pretax_income=100.0, income_tax=25.0)
+    assert v.flujo_normalizado(e.anual) == pytest.approx(90 - 30 - 10)
+
+
+def test_flujo_sin_esos_datos_es_el_fcf():
+    e = empresa(interest_expense=np.nan, interest_income=np.nan, sbc=np.nan)
+    assert v.flujo_normalizado(e.anual) == pytest.approx(v.fcf_normalizado(e.anual))
+
+
+def test_dcf_suma_inversiones_a_largo_plazo():
+    con, sin = empresa(long_term_investments=200.0), empresa()
+    assert v.valorar_dcf(con, supuestos()).valor - v.valorar_dcf(sin, supuestos()).valor == pytest.approx(2)
+
+
+def test_multiplos_no_dependen_del_flujo_del_dcf():
+    e = empresa()
+    a, b = (v.valorar_multiplos(e, supuestos(fcf_base=x)).valor for x in (90.0, 500.0))
+    assert a == pytest.approx(b)
+
+
+def test_crecimiento_implicito_reproduce_el_precio():
+    e = empresa()
+    s = supuestos()
+    g = v.crecimiento_implicito(e, s)
+    assert v.valorar_dcf(e, supuestos(crecimiento=g)).valor == pytest.approx(e.precio, rel=1e-3)
+    e.perfil["precio"] = 1e6
+    assert v.crecimiento_implicito(e, s) == np.inf
+    e.perfil["precio"] = 0.01
+    assert v.crecimiento_implicito(e, s) == -np.inf
+    assert np.isnan(v.crecimiento_implicito(e, supuestos(fcf_base=-1.0)))
+
+
+def test_escenarios_ordenados():
+    x = v.escenarios_dcf(empresa(), supuestos())["Valor estimado"]
+    assert x["Malo"] < x["Base"] < x["Bueno"]
+
+
+def test_beta_editable_cambia_la_tasa():
+    e = empresa()
+    tasas = [v.supuestos_automaticos(e, r.Parametros(), b).tasa for b in (1.0, 1.5)]
+    assert tasas[0] < tasas[1]

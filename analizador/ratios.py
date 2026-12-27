@@ -175,10 +175,15 @@ def roic_serie(df: pd.DataFrame) -> pd.Series:
     return df["ebit"] * (1 - t) / capital
 
 
-def wacc(datos: DatosEmpresa, p: Parametros) -> tuple[float, dict]:
-    df = datos.anual
+def beta_datos(datos: DatosEmpresa) -> float:
     beta = datos.perfil.get("beta")
-    beta = float(beta) if beta not in (None, "") and pd.notna(beta) else 1.0
+    return float(beta) if beta not in (None, "") and pd.notna(beta) else 1.0
+
+
+def wacc(datos: DatosEmpresa, p: Parametros, beta: float | None = None) -> tuple[float, dict]:
+    """WACC con la beta indicada o, si no se indica, con la de la fuente de datos."""
+    df = datos.anual
+    beta = beta_datos(datos) if beta is None else beta
     ke = p.tasa_libre_riesgo + beta * p.prima_mercado
     deuda = _ultimo(df, "total_debt")
     t = _tasa_impositiva(df)
