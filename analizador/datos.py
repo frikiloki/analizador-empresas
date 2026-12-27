@@ -31,6 +31,7 @@ COLUMNAS = [
     "total_assets", "total_liabilities", "total_debt", "cash", "equity",
     "current_assets", "current_liabilities", "inventory", "non_current_assets",
     "cfo", "capex", "fcf", "change_wc", "short_term_investments",
+    "long_term_investments", "interest_income", "sbc",  # sbc: retribución en acciones
 ]
 
 
@@ -186,6 +187,7 @@ def _fmp_anual(ticker: str, clave: str) -> tuple[pd.DataFrame, pd.Series, str | 
             eps_diluted=_primero(d, "epsDiluted", "epsdiluted", "eps"),
             shares_diluted=_primero(d, "weightedAverageShsOutDil", "weightedAverageShsOut"),
             interest_expense=_primero(d, "interestExpense"),
+            interest_income=_primero(d, "interestIncome"),
             rnd=_primero(d, "researchAndDevelopmentExpenses"),
             income_tax=_primero(d, "incomeTaxExpense"),
             pretax_income=_primero(d, "incomeBeforeTax"),
@@ -198,6 +200,7 @@ def _fmp_anual(ticker: str, clave: str) -> tuple[pd.DataFrame, pd.Series, str | 
             total_debt=_primero(d, "totalDebt"),
             cash=_primero(d, "cashAndCashEquivalents", "cashAndShortTermInvestments"),
             short_term_investments=_primero(d, "shortTermInvestments"),
+            long_term_investments=_primero(d, "longTermInvestments"),
             equity=_primero(d, "totalStockholdersEquity", "totalEquity"),
             current_assets=_primero(d, "totalCurrentAssets"),
             current_liabilities=_primero(d, "totalCurrentLiabilities"),
@@ -213,6 +216,7 @@ def _fmp_anual(ticker: str, clave: str) -> tuple[pd.DataFrame, pd.Series, str | 
             capex=capex,
             fcf=_primero(d, "freeCashFlow", defecto=cfo + capex if pd.notna(cfo) and pd.notna(capex) else np.nan),
             change_wc=_primero(d, "changeInWorkingCapital"),
+            sbc=_primero(d, "stockBasedCompensation"),
         )
 
     df = pd.DataFrame.from_dict(filas, orient="index")
@@ -297,6 +301,9 @@ _YF_MAPA = {
     "fcf": ["Free Cash Flow"],
     "change_wc": ["Change In Working Capital"],
     "short_term_investments": ["Other Short Term Investments"],
+    "long_term_investments": ["Investmentin Financial Assets", "Available For Sale Securities"],
+    "interest_income": ["Interest Income", "Interest Income Non Operating"],
+    "sbc": ["Stock Based Compensation"],
 }
 
 
