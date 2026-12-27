@@ -193,7 +193,8 @@ with st.sidebar:
         ticker = st.text_input("Ticker", value=st.session_state.get("ticker", ""),
                                placeholder="Ej.: AAPL, MSFT, ITX.MC").strip().upper()
         competidores = st.text_input("Competidores (opcional)", placeholder="Ej.: GOOGL, META",
-                                     help="Tickers separados por comas para la pestaña Competidores.")
+                                     help="Tickers separados por comas (máximo 6). Con 2 o más se calcula también el "
+                                          "precio objetivo por comparables.")
         enviar = st.form_submit_button("Analizar", type="primary", use_container_width=True)
     if enviar and ticker:
         st.session_state["ticker"] = ticker
@@ -256,6 +257,20 @@ k_marg, v_marg = _supuesto("margen", int(auto.margen * 100))
 sup = vl.Supuestos(v_fcf * 1e6, v_crec / 100, v_perp / 100, v_tasa / 100, v_marg / 100)
 val_mult, val_dcf = vl.valorar_multiplos(datos, sup), vl.valorar_dcf(datos, sup)
 
+# Competidores: sin repetidos ni la propia empresa. Los usan la valoración por comparables y su pestaña.
+lista_comp = [t.strip().upper() for t in st.session_state.get("competidores", "").split(",") if t.strip()]
+lista_comp = [t for t in dict.fromkeys(lista_comp) if t != ticker][:6]
+comparables, comp_sin_datos = [], []
+if lista_comp:
+    with st.spinner("Descargando competidores…"):
+        for t in lista_comp:
+            d = cargar(t)
+            if d.anual.empty:
+                comp_sin_datos.append(t)
+            else:
+                comparables.append(d)
+val_comp = vl.valorar_comparables(datos, comparables, sup)
+
 # ---------------------------------------------------------------------------
 # Cabecera
 # ---------------------------------------------------------------------------
@@ -273,10 +288,12 @@ if pd.notna(res["puntuacion"]):
     st.progress(float(res["puntuacion"]), text=f"Puntuación cuantitativa: {res['puntuacion'] * 100:.0f} / 100 "
                                                 "(cumple = 1, a vigilar = 0,5)")
 METODOS = [("Múltiplos", val_mult), ("Flujos descontados", val_dcf)]
+if lista_comp:
+    METODOS.insert(1, ("Comparables", val_comp))
 
 
 def mostrar_objetivos() -> None:
-    for col_, (metodo, v) in zip(st.columns(2), METODOS):
+    for col_, (metodo, v) in zip(st.columns(len(METODOS)), METODOS):
         if pd.isna(v.objetivo):
             col_.metric(f"🎯 Precio objetivo · {metodo}", "—")
             col_.caption(v.motivo)
@@ -301,7 +318,9 @@ if g1.button("💾 Guardar análisis", use_container_width=True,
     registro = crear_registro(datos, resultados, res, rt.tabla_comparativa(datos), notas_g, val_g,
                               st.session_state[CLAVE_LISTA_IA],
                               {"objetivo_multiplos": val_mult.objetivo, "objetivo_dcf": val_dcf.objetivo,
-                               "valor_multiplos": val_mult.valor, "valor_dcf": val_dcf.valor, **vars(sup)})
+                               "valor_multiplos": val_mult.valor, "valor_dcf": val_dcf.valor,
+                               "objetivo_comparables": val_comp.objetivo, "valor_comparables": val_comp.valor,
+                               "comparables": [d.ticker for d in comparables], **vars(sup)})
     try:
         ALMACEN.guardar(registro)
         versiones_guardadas.clear()
@@ -343,7 +362,7 @@ with tab_cuanti:
 # Precio objetivo
 # ---------------------------------------------------------------------------
 with tab_val:
-    st.write("Precio máximo al que comprar según dos métodos: el valor estimado de la acción menos tu margen "
+    st.write("Precio máximo al que comprar según cada método: el valor estimado de la acción menos tu margen "
              "de seguridad. Cambia los supuestos y se recalcula todo, también lo de la cabecera.")
     e1, e2, e3, e4, e5 = st.columns(5)
     e1.number_input("Margen de seguridad (%)", 0, 60, step=5, key=k_marg,
@@ -398,6 +417,30 @@ with tab_val:
                         f"Con un margen del {v_marg} %: **{fmt_precio(val_dcf.objetivo, divisa)}**")
             st.caption(f"El valor terminal supone el {fmt_pct(val_dcf.extra['peso_terminal'], 0)} del negocio: cuanto "
                        "más alto, más depende el resultado de un futuro muy lejano.")
+
+    st.subheader("Por comparables")
+    if not lista_comp:
+        st.info("Escribe al menos 2 competidores en la barra lateral para calcular este precio.")
+    else:
+        if comp_sin_datos:
+            st.warning(f"Sin datos para {', '.join(comp_sin_datos)}.")
+        if val_comp.motivo:
+            st.info(val_comp.motivo)
+        if comparables:
+            tabla_c = pd.concat([vl.tabla_comparables([datos]), vl.tabla_comparables(comparables)])
+            st.dataframe(tabla_c.style.format({
+                "Crecimiento ventas 5a": lambda x_: fmt_pct(x_, 1), "PER": "{:.1f}x", "EV/EBITDA": "{:.1f}x",
+                "EV/FCF": "{:.1f}x"}, na_rep="—"), use_container_width=True)
+        if not val_comp.detalle.empty:
+            st.dataframe(val_comp.detalle.style.format({
+                "Mediana comparables": "{:.1f}x", "Valor por acción": lambda x_: fmt_precio(x_, divisa)}),
+                use_container_width=True)
+        if pd.notna(val_comp.valor):
+            st.markdown(f"Valor estimado (mediana de los métodos): **{fmt_precio(val_comp.valor, divisa)}**  \n"
+                        f"Con un margen del {v_marg} %: **{fmt_precio(val_comp.objetivo, divisa)}**")
+        st.caption(f"La primera fila es {datos.nombre}, que no entra en la mediana. Elige empresas con un crecimiento "
+                   "parecido: si crecen mucho más o mucho menos, sus múltiplos no son comparables. El crecimiento es el "
+                   "pasado, no el esperado. Si todo el sector está caro, este precio también saldrá alto.")
 
     if pd.notna(val_dcf.valor):
         st.markdown("**Cómo cambia el precio objetivo por flujos descontados**")
@@ -689,19 +732,14 @@ with tab_cuali:
 # Competidores
 # ---------------------------------------------------------------------------
 with tab_comp:
-    lista = [t.strip().upper() for t in st.session_state.get("competidores", "").split(",") if t.strip()]
-    if not lista:
+    if not lista_comp:
         st.info("Escribe los tickers de los competidores en la barra lateral para comparar márgenes, "
                 "rentabilidad, deuda y múltiplos (puntos 3, 13 y entorno micro).")
     else:
         filas = [rt.tabla_comparativa(datos)]
-        with st.spinner("Descargando competidores…"):
-            for t in lista[:6]:
-                d = cargar(t)
-                if d.anual.empty:
-                    st.warning(f"Sin datos para {t}.")
-                    continue
-                filas.append(rt.tabla_comparativa(d))
+        for t in comp_sin_datos:
+            st.warning(f"Sin datos para {t}.")
+        filas += [rt.tabla_comparativa(d) for d in comparables]
         comp = pd.DataFrame(filas).set_index("Empresa")
         pct = ["CAGR ventas 5a", "Margen operativo", "Margen neto", "ROE", "ROIC", "I+D / ventas"]
         formato = {c_: "{:.1%}" for c_ in pct}
@@ -742,6 +780,7 @@ with tab_hist:
                 filas.append({
                     "Fecha": r_["fecha"], "Precio": r_.get("precio"),
                     "Objetivo múltiplos": (r_.get("valoracion") or {}).get("objetivo_multiplos"),
+                    "Objetivo comparables": (r_.get("valoracion") or {}).get("objetivo_comparables"),
                     "Objetivo flujos": (r_.get("valoracion") or {}).get("objetivo_dcf"),
                     "Puntuación": (rs.get("puntuacion") or 0) * 100 if rs.get("puntuacion") is not None else None,
                     "✅": rs.get("ok"), "🟡": rs.get("aviso"), "❌": rs.get("mal"),
@@ -751,6 +790,7 @@ with tab_hist:
                 })
             evo = pd.DataFrame(filas).set_index("Fecha")
             st.dataframe(evo.style.format({"Precio": "{:,.2f}", "Objetivo múltiplos": "{:,.2f}",
+                                           "Objetivo comparables": "{:,.2f}",
                                            "Objetivo flujos": "{:,.2f}", "Puntuación": "{:.0f}", "PER": "{:.1f}x",
                                            "EV/EBITDA": "{:.1f}x", "ROIC": "{:.1%}", "Margen neto": "{:.1%}",
                                            "Deuda neta/EBITDA": "{:.2f}"}, na_rep="—"),

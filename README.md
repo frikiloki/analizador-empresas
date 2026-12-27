@@ -3,7 +3,7 @@
 App de Streamlit que revisa una empresa a partir de su ticker con mi tabla de valoración:
 
 - **Análisis cuantitativo**: los 20 puntos de la tabla, cada uno marcado como ✅ cumple, 🟡 a vigilar o ❌ no cumple.
-- **Precio objetivo**: dos precios máximos de compra, uno por múltiplos y otro por descuento de flujos de caja, con margen de seguridad y supuestos editables.
+- **Precio objetivo**: precios máximos de compra por múltiplos históricos, por comparables (si escribes 2 o más competidores) y por descuento de flujos de caja, con margen de seguridad y supuestos editables.
 - **Gráficos**: precio frente a BPA, magnitudes principales, márgenes, ROIC, acciones diluidas y múltiplos históricos.
 - **Análisis cualitativo**: modelo de negocio, ciclicidad, I+D, *skin in the game*, compras y ventas de insiders, accionistas institucionales y la checklist completa (macro, micro, equipo directivo y moat), con informe descargable.
 - **Competidores**: comparativa de márgenes, rentabilidad, deuda y múltiplos.
@@ -39,6 +39,7 @@ Nunca subas las claves al repositorio.
 - Múltiplos históricos: usan el precio del día en que cerró cada ejercicio.
 - WACC: CAPM con la beta de la empresa; la tasa libre de riesgo y la prima de mercado se ajustan en la barra lateral.
 - Precio objetivo por múltiplos: mediana de lo que saldría con la mediana histórica de PER, EV/EBITDA y EV/FCF (mínimo 3 años). Sin proyectar crecimiento.
+- Precio objetivo por comparables: mediana de lo que saldría con la mediana actual de PER, EV/EBITDA y EV/FCF de los competidores (mínimo 2 con dato válido), aplicada al último ejercicio de la empresa. En bancos y aseguradoras, solo PER.
 - Precio objetivo por flujos descontados: 10 años de FCF más valor terminal. El FCF de partida son las ventas del último año × el margen de FCF conjunto de 5 años; crece al ritmo de las ventas (entre −5 % y 12 %) durante 5 años y baja hasta el 2,5 % perpetuo. Tasa: WACC, mínimo 7 %.
 - El margen de seguridad es del 20 % por defecto. En bancos y aseguradoras solo se usa el PER.
 
