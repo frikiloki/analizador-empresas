@@ -108,7 +108,7 @@ class Almacen:
 
 
 def crear_registro(datos, resultados, resumen: dict, metricas: dict, notas: dict,
-                   valoraciones: dict, ia: dict) -> dict:
+                   valoraciones: dict, ia: dict, valoracion: dict | None = None) -> dict:
     import pandas as pd
 
     return {
@@ -117,10 +117,12 @@ def crear_registro(datos, resultados, resumen: dict, metricas: dict, notas: dict
         "nombre": datos.nombre,
         "fuente": datos.fuente,
         "divisa": datos.perfil.get("divisa"),
+        "divisa_cuentas": datos.divisa_cuentas,
         "precio": datos.precio,
         "market_cap": datos.market_cap,
         "resumen": {k: (None if v != v else v) for k, v in resumen.items()},  # NaN -> None
         "metricas": {k: (None if isinstance(v, float) and v != v else v) for k, v in metricas.items()},
+        "valoracion": {k: (None if isinstance(v, float) and v != v else v) for k, v in (valoracion or {}).items()},
         "resultados": [r.__dict__ for r in resultados],
         "notas": {k: v for k, v in notas.items() if v},
         "valoraciones": {k: v for k, v in valoraciones.items() if v and v != "—"},

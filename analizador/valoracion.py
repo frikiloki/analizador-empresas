@@ -1,0 +1,165 @@
+"""Precios objetivo de compra: valoración por múltiplos y por descuento de flujos (DCF).
+
+Los cálculos se hacen en la divisa de las cuentas y el resultado por acción se pasa a la
+divisa en la que cotiza la empresa.
+
+    valor estimado   = lo que valdría hoy la acción según cada método
+    precio objetivo  = valor estimado x (1 - margen de seguridad)
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import numpy as np
+import pandas as pd
+
+from .datos import DatosEmpresa
+from .ratios import Parametros, _cero, _div, _ultimo, cagr, historico_multiplos, ultimos, wacc
+
+ANIOS_DCF = 10          # años de flujos previstos
+ANIOS_CRECIMIENTO = 5   # años al crecimiento inicial; después baja poco a poco hasta el perpetuo
+MIN_ANIOS = 3           # años de histórico necesarios para fiarse de una mediana
+WACC_MINIMO = 0.07      # un WACC más bajo (betas muy pequeñas) dispara el valor
+DIFERENCIA_MINIMA = 0.02  # entre la tasa de descuento y el crecimiento perpetuo
+LIMITES_CRECIMIENTO = (-0.05, 0.12)
+
+# Actividades en las que la deuda es parte del negocio: ni el EV ni el FCF sirven para valorarlas
+_FINANCIERAS = ("bank", "insurance", "mortgage")
+
+
+@dataclass
+class Supuestos:
+    fcf_base: float       # FCF de partida, en la divisa de las cuentas
+    crecimiento: float    # anual, primeros 5 años
+    perpetuo: float = 0.025
+    tasa: float = 0.09    # tasa de descuento (WACC)
+    margen: float = 0.20  # margen de seguridad
+
+
+@dataclass
+class Valoracion:
+    valor: float = np.nan     # valor estimado por acción, en la divisa de cotización
+    objetivo: float = np.nan  # precio objetivo de compra (con margen de seguridad)
+    motivo: str = ""          # por qué no se ha podido calcular
+    detalle: pd.DataFrame = field(default_factory=pd.DataFrame)
+    extra: dict = field(default_factory=dict)
+
+
+def es_financiera(datos: DatosEmpresa) -> bool:
+    industria = str(datos.perfil.get("industria") or "").lower()
+    return any(x in industria for x in _FINANCIERAS)
+
+
+def fcf_normalizado(df: pd.DataFrame) -> float:
+    """Ventas del último año x margen de FCF conjunto de los últimos 5 años.
+
+    Evita partir de un año anormal, por ejemplo uno con una inversión extraordinaria."""
+    d = df[["revenue", "fcf"]].dropna().iloc[-5:]
+    return _div(d["fcf"].sum(), d["revenue"].sum()) * _ultimo(df, "revenue") if not d.empty else np.nan
+
+
+def supuestos_dudosos(df: pd.DataFrame) -> bool:
+    """True si el pasado es mala guía: FCF negativo o muy irregular, o ventas en descenso."""
+    fcf = ultimos(df["fcf"], 5)
+    if fcf.empty:
+        return False
+    return bool(fcf.min() <= 0 or fcf.max() > 2 * fcf.min() or cagr(ultimos(df["revenue"], 6)) < 0)
+
+
+def supuestos_automaticos(datos: DatosEmpresa, p: Parametros) -> Supuestos:
+    df = datos.anual
+    crec = cagr(ultimos(df["revenue"], 6))
+    crec = 0.0 if pd.isna(crec) else float(np.clip(crec, *LIMITES_CRECIMIENTO))
+    w, _ = wacc(datos, p)
+    w = p.tasa_libre_riesgo + p.prima_mercado if pd.isna(w) else w
+    return Supuestos(fcf_base=fcf_normalizado(df), crecimiento=crec, tasa=max(w, WACC_MINIMO))
+
+
+def _a_cotizacion(datos: DatosEmpresa, x: float) -> float:
+    """De la divisa de las cuentas a la de cotización."""
+    return x * _div(datos.precio, datos.precio_cuentas)
+
+
+def _acciones(df: pd.DataFrame) -> float:
+    n = _ultimo(df, "shares_diluted")
+    return n if n > 0 else np.nan
+
+
+def valorar_multiplos(datos: DatosEmpresa, s: Supuestos) -> Valoracion:
+    """Lo que valdría la acción si cotizara a la mediana de sus propios múltiplos.
+
+    Usa PER, EV/EBITDA y EV/FCF, y se queda con la mediana de los tres para que un
+    resultado extremo no arrastre a los demás."""
+    df = datos.anual
+    hist = historico_multiplos(datos)
+    if hist.empty:
+        return Valoracion(motivo="No hay histórico de precios para calcular sus múltiplos.")
+    acciones = _acciones(df)
+    # La misma deuda neta que en los múltiplos históricos: la caja se resta una sola vez
+    deuda_neta = _cero(_ultimo(df, "total_debt")) - _cero(_ultimo(df, "cash"))
+    metodos = [("PER", _ultimo(df, "eps_diluted"))]
+    if not es_financiera(datos):
+        metodos += [("EV/EBITDA", _ultimo(df, "ebitda")), ("EV/FCF", s.fcf_base)]
+
+    filas = []
+    for nombre, base in metodos:
+        serie = hist[nombre].dropna()
+        if len(serie) < MIN_ANIOS or not base > 0:
+            continue
+        mediana = float(serie.median())
+        valor = mediana * base if nombre == "PER" else _div(mediana * base - deuda_neta, acciones)
+        if pd.notna(valor):
+            filas.append({"Múltiplo": nombre, "Mediana histórica": mediana, "Años": len(serie),
+                          "Valor por acción": _a_cotizacion(datos, valor)})
+    if not filas:
+        return Valoracion(motivo=f"Hacen falta al menos {MIN_ANIOS} años con beneficios y precio.")
+    detalle = pd.DataFrame(filas).set_index("Múltiplo")
+    valor = float(detalle["Valor por acción"].median())
+    if not valor > 0:
+        return Valoracion(motivo="La deuda supera el valor estimado del negocio.", detalle=detalle)
+    return Valoracion(valor, valor * (1 - s.margen), detalle=detalle)
+
+
+def valorar_dcf(datos: DatosEmpresa, s: Supuestos) -> Valoracion:
+    """Descuento de 10 años de flujos de caja libre más un valor terminal."""
+    df = datos.anual
+    if es_financiera(datos):
+        return Valoracion(motivo="No se aplica a bancos y aseguradoras: su flujo de caja libre no es comparable.")
+    if not s.fcf_base > 0:
+        return Valoracion(motivo="El flujo de caja libre de partida es negativo o no hay datos.")
+    if s.tasa - s.perpetuo < DIFERENCIA_MINIMA - 1e-9:
+        return Valoracion(motivo="La tasa de descuento debe superar al crecimiento perpetuo en al menos 2 puntos.")
+
+    anios = np.arange(1, ANIOS_DCF + 1)
+    # Crecimiento constante al principio y descenso lineal hasta el perpetuo en el último año
+    avance = np.clip((anios - ANIOS_CRECIMIENTO) / (ANIOS_DCF - ANIOS_CRECIMIENTO), 0, 1)
+    crec = s.crecimiento + (s.perpetuo - s.crecimiento) * avance
+    flujos = s.fcf_base * np.cumprod(1 + crec)
+    descontados = flujos / (1 + s.tasa) ** anios
+    # El valor terminal está fechado en el último año previsto, así que se descuenta esos mismos años
+    terminal = flujos[-1] * (1 + s.perpetuo) / (s.tasa - s.perpetuo) / (1 + s.tasa) ** ANIOS_DCF
+
+    negocio = float(descontados.sum() + terminal)
+    caja = _cero(_ultimo(df, "cash")) + _cero(_ultimo(df, "short_term_investments"))
+    deuda = _cero(_ultimo(df, "total_debt"))
+    detalle = pd.DataFrame({"Crecimiento": crec, "FCF previsto": flujos, "FCF descontado": descontados},
+                           index=pd.Index(df.index[-1] + anios, name="Año"))
+    extra = {"negocio": negocio, "terminal": terminal, "peso_terminal": terminal / negocio,
+             "caja": caja, "deuda": deuda}
+    valor = _a_cotizacion(datos, _div(negocio + caja - deuda, _acciones(df)))
+    if pd.isna(valor):
+        return Valoracion(motivo="Falta el número de acciones, el precio o el tipo de cambio.")
+    if valor <= 0:
+        return Valoracion(motivo="La deuda supera el valor estimado del negocio.", detalle=detalle, extra=extra)
+    return Valoracion(valor, valor * (1 - s.margen), detalle=detalle, extra=extra)
+
+
+def sensibilidad_dcf(datos: DatosEmpresa, s: Supuestos) -> pd.DataFrame:
+    """Precio objetivo por DCF al mover la tasa de descuento un punto y el crecimiento dos."""
+    filas = {}
+    for dt in (-0.01, 0, 0.01):
+        filas[s.tasa + dt] = {
+            s.crecimiento + dc: valorar_dcf(datos, Supuestos(s.fcf_base, s.crecimiento + dc, s.perpetuo,
+                                                             s.tasa + dt, s.margen)).objetivo
+            for dc in (-0.02, 0, 0.02)}
+    return pd.DataFrame.from_dict(filas, orient="index")

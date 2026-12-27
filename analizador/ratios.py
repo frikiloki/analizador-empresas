@@ -100,18 +100,33 @@ def _sin_datos(punto, nombre, ideal, motivo="No hay datos suficientes."):
 # Métricas derivadas (se usan en varios puntos y en el gráfico)
 # ---------------------------------------------------------------------------
 
-def precio_fin_de_anio(datos: DatosEmpresa) -> pd.Series:
-    p = datos.precios.dropna()
+def fechas_cierre(datos: DatosEmpresa) -> pd.Series:
+    """Fecha en que cerró cada ejercicio (31 de diciembre si no se conoce)."""
+    return pd.Series({a: pd.Timestamp(datos.cierres.get(a, pd.Timestamp(a, 12, 31))) for a in datos.anual.index})
+
+
+def precio_cierre_ejercicio(datos: DatosEmpresa) -> pd.Series:
+    """Precio, en la divisa de las cuentas, el día en que cerró cada ejercicio."""
+    p = datos.precios_cuentas
     if p.empty:
         return pd.Series(dtype=float)
-    anual = p.groupby(p.index.year).last()
-    return anual
+    precios = {}
+    for anio, fecha in fechas_cierre(datos).items():
+        previos = p[p.index < fecha + pd.Timedelta(days=1)]
+        if not previos.empty and (fecha - previos.index[-1]).days <= 10:
+            precios[anio] = float(previos.iloc[-1])
+    return pd.Series(precios, dtype=float)
+
+
+def roe_serie(df: pd.DataFrame) -> pd.Series:
+    """ROE de cada año; sin valor si el patrimonio es negativo (el cociente no significa nada)."""
+    return df["net_income"] / df["equity"].where(df["equity"] > 0)
 
 
 def historico_multiplos(datos: DatosEmpresa) -> pd.DataFrame:
-    """PER, EV/EBITDA, EV/EBIT, EV/FCF, EV/Ventas de cada año con el precio a cierre de año."""
+    """PER, EV/EBITDA, EV/EBIT, EV/FCF, EV/Ventas de cada año con el precio del día en que cerró el ejercicio."""
     df = datos.anual
-    precios = precio_fin_de_anio(datos)
+    precios = precio_cierre_ejercicio(datos)
     filas = []
     for anio in df.index:
         if anio not in precios.index:
@@ -136,8 +151,8 @@ def historico_multiplos(datos: DatosEmpresa) -> pd.DataFrame:
 
 def multiplos_actuales(datos: DatosEmpresa) -> dict:
     df = datos.anual
-    precio = datos.precio
-    mc = datos.market_cap
+    precio = datos.precio_cuentas
+    mc = datos.market_cap_cuentas
     deuda = _ultimo(df, "total_debt")
     caja = _ultimo(df, "cash")
     ev = mc + (deuda if pd.notna(deuda) else 0) - (caja if pd.notna(caja) else 0) if mc else np.nan
@@ -170,7 +185,7 @@ def wacc(datos: DatosEmpresa, p: Parametros) -> tuple[float, dict]:
     kd = _div(_ultimo(df, "interest_expense"), deuda)
     if pd.isna(kd) or kd > 0.15:
         kd = p.tasa_libre_riesgo + 0.015
-    e = datos.market_cap or np.nan
+    e = datos.market_cap_cuentas or np.nan
     d = deuda if pd.notna(deuda) else 0.0
     if pd.isna(e) or e + d == 0:
         return np.nan, {}
@@ -250,11 +265,16 @@ def analizar(datos: DatosEmpresa, indice: pd.Series, p: Parametros | None = None
         r.append(_sin_datos("2", "Acciones diluidas", ideal))
 
     # 3. Márgenes
+    patrimonio_negativo = _ultimo(df, "equity") <= 0
     roe = _div(_ultimo(df, "net_income"), _ultimo(df, "equity"))
-    roe_med = (df["net_income"] / df["equity"]).iloc[-5:].median()
-    est = INFO if pd.isna(roe) else (OK if roe >= 0.15 else (AVISO if roe >= 0.10 else MAL))
-    r.append(Resultado("3", "ROE", f"{_pct(roe)} (mediana 5 a: {_pct(roe_med)})", "≥ 15 %", est,
-                       "Compara con el sector y competidores en la pestaña Competidores."))
+    roe_med = roe_serie(df).iloc[-5:].median()
+    if patrimonio_negativo:
+        r.append(Resultado("3", "ROE", "No interpretable", "≥ 15 %", MAL,
+                           "Patrimonio neto negativo: el ROE no significa nada."))
+    else:
+        est = INFO if pd.isna(roe) else (OK if roe >= 0.15 else (AVISO if roe >= 0.10 else MAL))
+        r.append(Resultado("3", "ROE", f"{_pct(roe)} (mediana 5 a: {_pct(roe_med)})", "≥ 15 %", est,
+                           "Compara con el sector y competidores en la pestaña Competidores."))
     mn = _div(_ultimo(df, "net_income"), _ultimo(df, "revenue"))
     mn_med = (df["net_income"] / df["revenue"]).iloc[-5:].median()
     est = INFO if pd.isna(mn) else (OK if mn >= 0.15 else (AVISO if mn >= 0.10 else MAL))
@@ -303,7 +323,7 @@ def analizar(datos: DatosEmpresa, indice: pd.Series, p: Parametros | None = None
     # 7. Precio frente a BPA (detalle en el gráfico)
     per_med = hist["PER"].median() if not hist.empty else np.nan
     eps_ult = _ultimo(df, "eps_diluted")
-    precio = datos.precio
+    precio = datos.precio_cuentas
     if pd.notna(per_med) and pd.notna(eps_ult) and eps_ult > 0 and precio:
         justo = eps_ult * per_med
         desc = precio / justo - 1
@@ -317,8 +337,17 @@ def analizar(datos: DatosEmpresa, indice: pd.Series, p: Parametros | None = None
 
     # 8. Endeudamiento
     deuda_neta = _ultimo(df, "total_debt") - _cero(_ultimo(df, "cash"))
-    nd_ebitda = _div(deuda_neta, _ultimo(df, "ebitda"))
-    if pd.isna(nd_ebitda):
+    ebitda = _ultimo(df, "ebitda")
+    nd_ebitda = _div(deuda_neta, ebitda)
+    if pd.notna(deuda_neta) and ebitda <= 0:
+        # Con EBITDA negativo el cociente sale negativo y parecería una deuda baja
+        if deuda_neta <= 0:
+            est, com = AVISO, "Tiene más caja que deuda, pero el EBITDA es negativo: vigila cuánto le dura la caja."
+        else:
+            est, com = MAL, "Tiene deuda y el EBITDA es negativo: no genera con qué pagarla."
+        r.append(Resultado("8", "Deuda neta / EBITDA", "EBITDA negativo",
+                           "< 0 sin riesgo · < 2 buena · > 3 problemas", est, com))
+    elif pd.isna(nd_ebitda):
         r.append(_sin_datos("8", "Deuda neta / EBITDA", "< 2"))
     else:
         if deuda_neta < 0:
@@ -416,9 +445,12 @@ def analizar(datos: DatosEmpresa, indice: pd.Series, p: Parametros | None = None
             r.append(Resultado("13", m, _veces(actual) + texto_med, "Comparar con histórico, sector y competidor", est))
 
     # 14. Conversión EBITDA -> FCF
-    conv = _div(_ultimo(df, "fcf"), _ultimo(df, "ebitda"))
-    conv_med = (df["fcf"] / df["ebitda"]).iloc[-5:].median()
-    if pd.isna(conv):
+    conv = _div(_ultimo(df, "fcf"), ebitda)
+    conv_med = (df["fcf"] / df["ebitda"].where(df["ebitda"] > 0)).iloc[-5:].median()
+    if ebitda <= 0:
+        r.append(Resultado("14", "Conversión EBITDA → FCF", "EBITDA negativo", "> 60 %", MAL,
+                           "No hay EBITDA que convertir en caja."))
+    elif pd.isna(conv):
         r.append(_sin_datos("14", "Conversión EBITDA → FCF", "> 60 %"))
     else:
         est = OK if conv > 0.6 else (AVISO if conv > 0.4 else MAL)
@@ -471,6 +503,9 @@ def analizar(datos: DatosEmpresa, indice: pd.Series, p: Parametros | None = None
     roa = _div(_ultimo(df, "net_income"), _ultimo(df, "total_assets"))
     if pd.isna(roe) or pd.isna(roa):
         r.append(_sin_datos("18", "ROE vs ROA", "ROE ≈ ROA"))
+    elif patrimonio_negativo:
+        r.append(Resultado("18", "ROE vs ROA", f"ROE no interpretable · ROA {_pct(roa)}", "Ideal ROE ≈ ROA", MAL,
+                           "Patrimonio neto negativo."))
     else:
         rel = _div(roe, roa)
         if roe < 0:
@@ -535,10 +570,11 @@ def tabla_comparativa(datos: DatosEmpresa) -> dict:
         "CAGR ventas 5a": cagr(ultimos(df["revenue"], 6)),
         "Margen operativo": _div(_ultimo(df, "operating_income"), _ultimo(df, "revenue")),
         "Margen neto": _div(_ultimo(df, "net_income"), _ultimo(df, "revenue")),
-        "ROE": _div(_ultimo(df, "net_income"), _ultimo(df, "equity")),
+        "ROE": roe_serie(df).iloc[-1],
         "ROIC": roic.iloc[-1] if not roic.empty else np.nan,
         "I+D / ventas": _div(_ultimo(df, "rnd"), _ultimo(df, "revenue")),
-        "Deuda neta/EBITDA": _div(_ultimo(df, "total_debt") - _cero(_ultimo(df, "cash")), _ultimo(df, "ebitda")),
+        "Deuda neta/EBITDA": (_div(_ultimo(df, "total_debt") - _cero(_ultimo(df, "cash")), _ultimo(df, "ebitda"))
+                              if _ultimo(df, "ebitda") > 0 else np.nan),
         "PER": act["PER"],
         "EV/EBITDA": act["EV/EBITDA"],
         "EV/FCF": act["EV/FCF"],
