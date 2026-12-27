@@ -346,7 +346,8 @@ def analisis_ia(datos: DatosEmpresa, resultados, notas: dict, clave: str, selecc
             "seleccion": seleccion, "modelo": modelo, "fecha": pd.Timestamp.today().strftime("%Y-%m-%d %H:%M")}
 
 
-def exportar_markdown(datos: DatosEmpresa, resultados, notas: dict, valoraciones: dict, texto_ia: str = "") -> str:
+def exportar_markdown(datos: DatosEmpresa, resultados, notas: dict, valoraciones: dict, texto_ia: str = "",
+                       texto_valoracion: str = "") -> str:
     simbolo = {"ok": "✅", "aviso": "🟡", "mal": "❌", "info": "⚪"}
     lineas = [f"# {datos.nombre} ({datos.ticker})", "",
               f"Fecha: {pd.Timestamp.today():%d/%m/%Y} · Fuente: {datos.fuente}", "",
@@ -354,6 +355,8 @@ def exportar_markdown(datos: DatosEmpresa, resultados, notas: dict, valoraciones
               "|---|---|---|---|---|---|"]
     for r in resultados:
         lineas.append(f"| {simbolo[r.estado]} | {r.punto} | {r.nombre} | {r.valor} | {r.ideal} | {r.comentario} |")
+    if texto_valoracion:
+        lineas += ["", "## Precio objetivo de compra", "", texto_valoracion]
     lineas += ["", "## Análisis cualitativo", ""]
     for bloque, items in CHECKLIST.items():
         lineas.append(f"### {bloque}")

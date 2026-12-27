@@ -12,7 +12,7 @@ con estas columnas (en millones no: en unidades de la divisa):
     shares_diluted, interest_expense, rnd, income_tax, pretax_income,
     total_assets, total_liabilities, total_debt, cash, equity,
     current_assets, current_liabilities, inventory, non_current_assets,
-    cfo, capex, fcf, change_wc
+    cfo, capex, fcf, change_wc, short_term_investments
 """
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ COLUMNAS = [
     "shares_diluted", "interest_expense", "rnd", "income_tax", "pretax_income",
     "total_assets", "total_liabilities", "total_debt", "cash", "equity",
     "current_assets", "current_liabilities", "inventory", "non_current_assets",
-    "cfo", "capex", "fcf", "change_wc",
+    "cfo", "capex", "fcf", "change_wc", "short_term_investments",
 ]
 
 
@@ -197,6 +197,7 @@ def _fmp_anual(ticker: str, clave: str) -> tuple[pd.DataFrame, pd.Series, str | 
             total_liabilities=_primero(d, "totalLiabilities"),
             total_debt=_primero(d, "totalDebt"),
             cash=_primero(d, "cashAndCashEquivalents", "cashAndShortTermInvestments"),
+            short_term_investments=_primero(d, "shortTermInvestments"),
             equity=_primero(d, "totalStockholdersEquity", "totalEquity"),
             current_assets=_primero(d, "totalCurrentAssets"),
             current_liabilities=_primero(d, "totalCurrentLiabilities"),
@@ -295,6 +296,7 @@ _YF_MAPA = {
     "capex": ["Capital Expenditure"],
     "fcf": ["Free Cash Flow"],
     "change_wc": ["Change In Working Capital"],
+    "short_term_investments": ["Other Short Term Investments"],
 }
 
 

@@ -12,6 +12,7 @@ import streamlit as st
 from analizador import cualitativo as cual
 from analizador.almacen import Almacen, crear_registro
 from analizador import ratios as rt
+from analizador import valoracion as vl
 from analizador.datos import obtener_datos, precios_indice
 
 st.set_page_config(page_title="Analizador de empresas", page_icon="📊", layout="wide")
@@ -173,6 +174,12 @@ def fmt_entero(x):
     return "—" if x is None or pd.isna(x) else f"{float(x):,.0f}".replace(",", ".")
 
 
+def fmt_precio(x, divisa=""):
+    if x is None or pd.isna(x):
+        return "—"
+    return f"{float(x):,.2f} {divisa}".replace(",", "X").replace(".", ",").replace("X", ".").strip()
+
+
 def fmt_pct(x, dec=2):
     return "—" if x is None or pd.isna(x) else f"{float(x) * 100:.{dec}f} %".replace(".", ",")
 
@@ -231,6 +238,24 @@ res = rt.resumen(resultados)
 divisa = datos.perfil.get("divisa") or ""  # la del precio
 divisa_ctas = datos.divisa_cuentas  # la de los estados financieros
 
+# Supuestos de la valoración. Se leen aquí para que la cabecera y el guardado usen los mismos valores
+# que la pestaña «Precio objetivo». Si cambia el valor automático, cambia la clave y se vuelve a él.
+auto = vl.supuestos_automaticos(datos, params)
+
+
+def _supuesto(nombre: str, automatico: float) -> tuple[str, float]:
+    clave = f"val_{nombre}_{ticker}_{automatico}"
+    return clave, st.session_state.setdefault(clave, automatico)
+
+
+k_fcf, v_fcf = _supuesto("fcf", round(auto.fcf_base / 1e6, 1) if pd.notna(auto.fcf_base) else 0.0)
+k_crec, v_crec = _supuesto("crec", round(auto.crecimiento * 100, 1))
+k_tasa, v_tasa = _supuesto("tasa", round(auto.tasa * 100, 1))
+k_perp, v_perp = _supuesto("perp", round(auto.perpetuo * 100, 1))
+k_marg, v_marg = _supuesto("margen", int(auto.margen * 100))
+sup = vl.Supuestos(v_fcf * 1e6, v_crec / 100, v_perp / 100, v_tasa / 100, v_marg / 100)
+val_mult, val_dcf = vl.valorar_multiplos(datos, sup), vl.valorar_dcf(datos, sup)
+
 # ---------------------------------------------------------------------------
 # Cabecera
 # ---------------------------------------------------------------------------
@@ -247,6 +272,22 @@ c[4].metric("❌ No cumple", res["mal"])
 if pd.notna(res["puntuacion"]):
     st.progress(float(res["puntuacion"]), text=f"Puntuación cuantitativa: {res['puntuacion'] * 100:.0f} / 100 "
                                                 "(cumple = 1, a vigilar = 0,5)")
+METODOS = [("Múltiplos", val_mult), ("Flujos descontados", val_dcf)]
+
+
+def mostrar_objetivos() -> None:
+    for col_, (metodo, v) in zip(st.columns(2), METODOS):
+        if pd.isna(v.objetivo):
+            col_.metric(f"🎯 Precio objetivo · {metodo}", "—")
+            col_.caption(v.motivo)
+            continue
+        dif = datos.precio / v.objetivo - 1
+        col_.metric(f"🎯 Precio objetivo · {metodo}", fmt_precio(v.objetivo, divisa))
+        col_.caption(f"{'✅' if dif <= 0 else '❌'} El precio actual está un {fmt_pct(abs(dif), 0)} por "
+                     f"{'debajo' if dif <= 0 else 'encima'}. Valor estimado: {fmt_precio(v.valor, divisa)}.")
+
+
+mostrar_objetivos()
 for a in datos.avisos:
     st.caption(f"ℹ️ {a}")
 
@@ -258,7 +299,9 @@ if g1.button("💾 Guardar análisis", use_container_width=True,
              help="Guarda ratios, checklist, notas y análisis de IA con la fecha de hoy para compararlo más adelante."):
     notas_g, val_g = leer_checklist(ticker)
     registro = crear_registro(datos, resultados, res, rt.tabla_comparativa(datos), notas_g, val_g,
-                              st.session_state[CLAVE_LISTA_IA])
+                              st.session_state[CLAVE_LISTA_IA],
+                              {"objetivo_multiplos": val_mult.objetivo, "objetivo_dcf": val_dcf.objetivo,
+                               "valor_multiplos": val_mult.valor, "valor_dcf": val_dcf.valor, **vars(sup)})
     try:
         ALMACEN.guardar(registro)
         versiones_guardadas.clear()
@@ -269,8 +312,8 @@ if g1.button("💾 Guardar análisis", use_container_width=True,
 if not ALMACEN.persistente:
     g2.caption("⚠️ Sin repositorio de datos configurado: lo guardado se pierde cuando la app se reinicia.")
 
-tab_cuanti, tab_graf, tab_cuali, tab_comp, tab_hist, tab_datos = st.tabs(
-    ["Cuantitativo", "Gráficos", "Cualitativo", "Competidores", "Historial", "Datos"])
+tab_cuanti, tab_val, tab_graf, tab_cuali, tab_comp, tab_hist, tab_datos = st.tabs(
+    ["Cuantitativo", "Precio objetivo", "Gráficos", "Cualitativo", "Competidores", "Historial", "Datos"])
 
 # ---------------------------------------------------------------------------
 # Cuantitativo
@@ -295,6 +338,78 @@ with tab_cuanti:
                  height=min(38 * (len(tabla) + 1), 1200))
     st.caption("Los datos son anuales (último ejercicio cerrado) salvo el precio. El WACC es una estimación: "
                "ajusta los parámetros en la barra lateral. Herramienta de apoyo, no es una recomendación de inversión.")
+
+# ---------------------------------------------------------------------------
+# Precio objetivo
+# ---------------------------------------------------------------------------
+with tab_val:
+    st.write("Precio máximo al que comprar según dos métodos: el valor estimado de la acción menos tu margen "
+             "de seguridad. Cambia los supuestos y se recalcula todo, también lo de la cabecera.")
+    e1, e2, e3, e4, e5 = st.columns(5)
+    e1.number_input("Margen de seguridad (%)", 0, 60, step=5, key=k_marg,
+                    help="Cuánto por debajo del valor estimado quieres comprar.")
+    e2.number_input(f"FCF de partida (M {divisa_ctas})", step=100.0, format="%.1f", key=k_fcf,
+                    help="Automático: ventas del último año × margen de FCF conjunto de los últimos 5 años, para no "
+                         "partir de un año anormal. También se usa en EV/FCF.")
+    e3.number_input("Crecimiento, años 1-5 (%)", -20.0, 40.0, step=0.5, format="%.1f", key=k_crec,
+                    help="Automático: crecimiento anual de las ventas en los últimos 5 años, entre −5 % y 12 %. "
+                         "Del año 6 al 10 baja poco a poco hasta el perpetuo.")
+    e4.number_input("Tasa de descuento (%)", 3.0, 25.0, step=0.1, format="%.1f", key=k_tasa,
+                    help="Automático: el WACC del punto 5, con un mínimo del 7 %.")
+    e5.number_input("Crecimiento perpetuo (%)", 0.0, 4.0, step=0.1, format="%.1f", key=k_perp,
+                    help="Lo que crecería para siempre a partir del año 10. Lo prudente es un 2-3 %.")
+    ultimo_fcf = datos.anual["fcf"].dropna()
+    if not ultimo_fcf.empty:
+        st.caption(f"FCF real del último ejercicio: {fmt_millones(ultimo_fcf.iloc[-1], divisa_ctas)}. "
+                   f"Precio actual: {fmt_precio(datos.precio, divisa)}.")
+
+    if not vl.es_financiera(datos) and vl.supuestos_dudosos(datos.anual):
+        st.warning("El flujo de caja ha sido muy irregular o las ventas han bajado, así que los supuestos automáticos "
+                   "son poco fiables, sobre todo en flujos descontados. Pon un FCF de partida y un crecimiento que "
+                   "veas normales para esta empresa.")
+
+    v1, v2 = st.columns(2)
+    with v1:
+        st.subheader("Por múltiplos")
+        if val_mult.motivo:
+            st.info(val_mult.motivo)
+        if not val_mult.detalle.empty:
+            st.dataframe(val_mult.detalle.style.format({
+                "Mediana histórica": "{:.1f}x", "Valor por acción": lambda x: fmt_precio(x, divisa)}),
+                use_container_width=True)
+        if pd.notna(val_mult.valor):
+            st.markdown(f"Valor estimado (mediana de los métodos): **{fmt_precio(val_mult.valor, divisa)}**  \n"
+                        f"Con un margen del {v_marg} %: **{fmt_precio(val_mult.objetivo, divisa)}**")
+        st.caption("Supone que la acción vuelve a cotizar a la mediana de sus propios múltiplos. Si el mercado la ha "
+                   "tenido cara durante años, este precio también saldrá alto.")
+    with v2:
+        st.subheader("Por flujos descontados")
+        if val_dcf.motivo:
+            st.info(val_dcf.motivo)
+        if val_dcf.extra:
+            x = val_dcf.extra
+            st.dataframe(pd.DataFrame({"Importe": {
+                "Flujos de los próximos 10 años": fmt_millones(x["negocio"] - x["terminal"], divisa_ctas),
+                "Valor terminal (del año 11 en adelante)": fmt_millones(x["terminal"], divisa_ctas),
+                "+ Caja e inversiones a corto plazo": fmt_millones(x["caja"], divisa_ctas),
+                "− Deuda total": fmt_millones(x["deuda"], divisa_ctas)}}), use_container_width=True)
+        if pd.notna(val_dcf.valor):
+            st.markdown(f"Valor estimado: **{fmt_precio(val_dcf.valor, divisa)}**  \n"
+                        f"Con un margen del {v_marg} %: **{fmt_precio(val_dcf.objetivo, divisa)}**")
+            st.caption(f"El valor terminal supone el {fmt_pct(val_dcf.extra['peso_terminal'], 0)} del negocio: cuanto "
+                       "más alto, más depende el resultado de un futuro muy lejano.")
+
+    if pd.notna(val_dcf.valor):
+        st.markdown("**Cómo cambia el precio objetivo por flujos descontados**")
+        sens = vl.sensibilidad_dcf(datos, sup)
+        sens.index = [f"Tasa {fmt_pct(i, 1)}" for i in sens.index]
+        sens.columns = [f"Crecimiento {fmt_pct(c_, 1)}" for c_ in sens.columns]
+        st.dataframe(sens.map(lambda x_: fmt_precio(x_, divisa)), use_container_width=True)
+        with st.expander("Flujos previstos año a año"):
+            st.dataframe(val_dcf.detalle.style.format({
+                "Crecimiento": "{:.1%}", "FCF previsto": lambda x_: fmt_millones(x_, divisa_ctas),
+                "FCF descontado": lambda x_: fmt_millones(x_, divisa_ctas)}), use_container_width=True)
+    st.caption("Son estimaciones que dependen mucho de los supuestos, no una recomendación de inversión.")
 
 # ---------------------------------------------------------------------------
 # Gráficos
@@ -562,7 +677,11 @@ with tab_cuali:
                 c2.text_input("Notas", key=kn, label_visibility="hidden")
 
     notas_e, val_e = leer_checklist(ticker)
-    informe = cual.exportar_markdown(datos, resultados, notas_e, val_e, texto_ia_completo(lista_ia))
+    informe = cual.exportar_markdown(datos, resultados, notas_e, val_e, texto_ia_completo(lista_ia),
+                                     "\n".join(f"- **{m}**: " + (
+                                         f"{fmt_precio(v.objetivo, divisa)} (valor estimado {fmt_precio(v.valor, divisa)}, "
+                                         f"margen de seguridad {v_marg} %)" if pd.notna(v.objetivo) else v.motivo)
+                                         for m, v in METODOS))
     st.download_button("⬇️ Descargar informe (Markdown)", informe, file_name=f"analisis_{ticker}.md",
                        mime="text/markdown")
 
@@ -622,6 +741,8 @@ with tab_hist:
                 rs = r_.get("resumen", {})
                 filas.append({
                     "Fecha": r_["fecha"], "Precio": r_.get("precio"),
+                    "Objetivo múltiplos": (r_.get("valoracion") or {}).get("objetivo_multiplos"),
+                    "Objetivo flujos": (r_.get("valoracion") or {}).get("objetivo_dcf"),
                     "Puntuación": (rs.get("puntuacion") or 0) * 100 if rs.get("puntuacion") is not None else None,
                     "✅": rs.get("ok"), "🟡": rs.get("aviso"), "❌": rs.get("mal"),
                     "PER": m_.get("PER"), "EV/EBITDA": m_.get("EV/EBITDA"), "ROIC": m_.get("ROIC"),
@@ -629,7 +750,8 @@ with tab_hist:
                     "IA": len(r_.get("ia") or []) if isinstance(r_.get("ia"), list) else int(bool(r_.get("ia"))),
                 })
             evo = pd.DataFrame(filas).set_index("Fecha")
-            st.dataframe(evo.style.format({"Precio": "{:,.2f}", "Puntuación": "{:.0f}", "PER": "{:.1f}x",
+            st.dataframe(evo.style.format({"Precio": "{:,.2f}", "Objetivo múltiplos": "{:,.2f}",
+                                           "Objetivo flujos": "{:,.2f}", "Puntuación": "{:.0f}", "PER": "{:.1f}x",
                                            "EV/EBITDA": "{:.1f}x", "ROIC": "{:.1%}", "Margen neto": "{:.1%}",
                                            "Deuda neta/EBITDA": "{:.2f}"}, na_rep="—"),
                          use_container_width=True)
@@ -697,6 +819,7 @@ with tab_datos:
         "current_liabilities": "Pasivo corriente", "inventory": "Inventario",
         "non_current_assets": "Activo no corriente", "cfo": "Flujo de caja operativo",
         "capex": "Capex", "fcf": "FCF", "change_wc": "Variación circulante",
+        "short_term_investments": "Inversiones a corto plazo",
     }
     st.dataframe(datos.anual.rename(columns=nombres).T.style.format("{:,.2f}", na_rep="—"),
                  use_container_width=True)
