@@ -12,6 +12,7 @@ import streamlit as st
 from analizador import cualitativo as cual
 from analizador.almacen import Almacen, crear_registro
 from analizador import ratios as rt
+from analizador import tecnico as tec
 from analizador import valoracion as vl
 from analizador.datos import obtener_datos, precios_indice
 
@@ -336,8 +337,8 @@ if g1.button("💾 Guardar análisis", use_container_width=True,
 if not ALMACEN.persistente:
     g2.caption("⚠️ Sin repositorio de datos configurado: lo guardado se pierde cuando la app se reinicia.")
 
-tab_cuanti, tab_val, tab_graf, tab_cuali, tab_comp, tab_hist, tab_datos = st.tabs(
-    ["Cuantitativo", "Precio objetivo", "Gráficos", "Cualitativo", "Competidores", "Historial", "Datos"])
+tab_cuanti, tab_val, tab_tec, tab_graf, tab_cuali, tab_comp, tab_hist, tab_datos = st.tabs(
+    ["Cuantitativo", "Precio objetivo", "Análisis técnico", "Gráficos", "Cualitativo", "Competidores", "Historial", "Datos"])
 
 # ---------------------------------------------------------------------------
 # Cuantitativo
@@ -488,6 +489,81 @@ with tab_val:
                 "Crecimiento": "{:.1%}", "FCF previsto": lambda x_: fmt_millones(x_, divisa_ctas),
                 "FCF descontado": lambda x_: fmt_millones(x_, divisa_ctas)}), use_container_width=True)
     st.caption("Son estimaciones que dependen mucho de los supuestos, no una recomendación de inversión.")
+
+# ---------------------------------------------------------------------------
+# Análisis técnico
+# ---------------------------------------------------------------------------
+def _rango(z: tec.Zona) -> str:
+    return f"{fmt_precio(z.minimo)} – {fmt_precio(z.maximo, divisa)}"
+
+
+def _tarjeta_zona(col_, titulo: str, lista: list[tec.Zona], precio: float, vacio: str) -> None:
+    if not lista:
+        col_.metric(titulo, "—")
+        col_.caption(vacio)
+        return
+    z = lista[0]
+    dist = z.centro / precio - 1
+    col_.metric(titulo, fmt_precio(z.centro, divisa))
+    col_.caption(("El precio ya está dentro de la zona" if z.contiene(precio) else
+                  f"Un {fmt_pct(abs(dist), 1)} por {'debajo' if dist < 0 else 'encima'} del precio")
+                 + f" ({_rango(z)}). Se ha girado ahí {z.veces} veces.")
+
+
+with tab_tec:
+    tc = tec.analizar(datos.precios, datos.precio)
+    if pd.isna(tc.precio):
+        st.info("No hay precios para hacer este análisis.")
+    else:
+        st.write("Dónde está el precio respecto a su pasado reciente. Es independiente del precio objetivo.")
+        t1, t2, t3, t4 = st.columns(4)
+        t1.metric("Precio actual", fmt_precio(tc.precio, divisa))
+        t2.metric("Tendencia", tc.tendencia.capitalize() if tc.tendencia else "—")
+        if tc.tendencia:
+            t2.caption(f"El precio está por {'encima' if tc.precio > tc.media.iloc[-1] else 'debajo'} de su media de "
+                       f"200 sesiones ({fmt_precio(tc.media.iloc[-1], divisa)}), que "
+                       f"{'sube' if tc.media_sube else 'baja'}.")
+        else:
+            t2.caption("Hace falta casi un año de cotización para calcularla.")
+        _tarjeta_zona(t3, "Suelo más cercano (soporte)", tc.soportes, tc.precio,
+                      "No hay ninguno claro por debajo en los últimos 2 años.")
+        _tarjeta_zona(t4, "Techo más cercano (resistencia)", tc.resistencias, tc.precio,
+                      "No hay ninguno claro por encima en los últimos 2 años.")
+
+        pt = datos.precios.dropna().iloc[-tec.SESIONES_ZONAS:]
+        fig = go.Figure()
+        fig.add_trace(go.Scatter(x=pt.index, y=pt.values, name="Precio", line=dict(color="#257de0", width=2)))
+        mt = tc.media.reindex(pt.index).dropna()
+        if not mt.empty:
+            fig.add_trace(go.Scatter(x=mt.index, y=mt.values, name="Media de 200 sesiones",
+                                     line=dict(color="#f47230", width=2)))
+        for nombre, lista, color in [("Suelo", tc.soportes[:2], "#008a17"), ("Techo", tc.resistencias[:2], "#dc3c3d")]:
+            for i, z in enumerate(lista, 1):
+                fig.add_hrect(y0=z.minimo, y1=z.maximo, fillcolor=color, opacity=0.17, line=dict(color=color, width=1),
+                              layer="below")
+                fig.add_annotation(x=1.01, xref="paper", xanchor="left", y=z.centro, text=f"{nombre} {i}",
+                                   showarrow=False)
+            if lista:
+                giros = pd.concat([z.giros for z in lista])
+                fig.add_trace(go.Scatter(x=giros.index, y=giros.values, name=f"Giros en {nombre.lower()}",
+                                         mode="markers", marker=dict(color=color, size=9, line=dict(color="white", width=2))))
+        fig.update_layout(height=460, hovermode="x unified", legend=dict(orientation="h"),
+                          margin=dict(t=10, b=10, r=70), yaxis_title=divisa)
+        fig.update_xaxes(tickformat="%m/%Y", hoverformat="%d/%m/%Y")
+        fig.update_yaxes(hoverformat=".2f")
+        st.plotly_chart(fig, use_container_width=True)
+        st.warning("**Esto describe el pasado, no predice el futuro.** Ni los suelos y techos ni la media de 200 "
+                   "sesiones dicen si la acción va a subir o bajar: el precio los atraviesa a menudo, y la media "
+                   "reacciona tarde porque resume los últimos 10 meses. Úsalos como referencia, no como señal de "
+                   "compra o venta.")
+        with st.expander("¿Cómo se lee?"):
+            st.markdown(
+                "- **Suelo (soporte), en verde:** zona donde la acción dejó de caer y rebotó al menos 2 veces.\n"
+                "- **Techo (resistencia), en rojo:** zona donde dejó de subir al menos 2 veces.\n"
+                "- **Media de 200 sesiones, en naranja:** el precio medio de los últimos 10 meses, más o menos. Si el "
+                "precio está por encima y la media sube, la tendencia es alcista; si está por debajo y la media baja, "
+                "bajista. En los demás casos no hay una dirección clara.\n"
+                "- Las zonas se calculan con los cierres de los últimos 2 años. Se dibujan las 2 más cercanas de cada tipo.")
 
 # ---------------------------------------------------------------------------
 # Gráficos

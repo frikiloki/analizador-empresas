@@ -4,6 +4,7 @@ App de Streamlit que revisa una empresa a partir de su ticker con mi tabla de va
 
 - **Análisis cuantitativo**: los 20 puntos de la tabla, cada uno marcado como ✅ cumple, 🟡 a vigilar o ❌ no cumple.
 - **Precio objetivo**: precios máximos de compra por múltiplos históricos, por comparables (si escribes 2 o más competidores) y por descuento de flujos de caja, con margen de seguridad y supuestos editables.
+- **Análisis técnico**: tendencia (media de 200 sesiones), soportes y resistencias más cercanos. Es descriptivo: no da señales ni influye en el precio objetivo.
 - **Gráficos**: precio frente a BPA, magnitudes principales, márgenes, ROIC, acciones diluidas y múltiplos históricos.
 - **Análisis cualitativo**: modelo de negocio, ciclicidad, I+D, *skin in the game*, compras y ventas de insiders, accionistas institucionales y la checklist completa (macro, micro, equipo directivo y moat), con informe descargable.
 - **Competidores**: comparativa de márgenes, rentabilidad, deuda y múltiplos.
@@ -41,6 +42,8 @@ Nunca subas las claves al repositorio.
 - Precio objetivo por múltiplos: mediana de lo que saldría con la mediana histórica de PER, EV/EBITDA y EV/FCF (mínimo 3 años). Sin proyectar crecimiento.
 - Precio objetivo por comparables: mediana de lo que saldría con la mediana actual de PER, EV/EBITDA y EV/FCF de los competidores (mínimo 2 con dato válido), aplicada al último ejercicio de la empresa. En bancos y aseguradoras, solo PER.
 - Precio objetivo por flujos descontados: 10 años de flujos más valor terminal, más caja e inversiones (a corto y largo plazo) y menos deuda. El flujo es el FCF más los intereses netos de impuestos (si no, la deuda se contaría dos veces) menos la retribución en acciones. El de partida son las ventas del último año × el margen conjunto de 5 años; crece al ritmo de las ventas (entre −5 % y 12 %) durante 5 años y baja hasta el 2,5 % perpetuo. Tasa: WACC, mínimo 7 %, con beta editable. Muestra además tres escenarios y el crecimiento que descuenta el precio actual.
+- Soportes y resistencias: mínimos y máximos de ±10 sesiones en los cierres de 2 años, agrupados a menos de un 3 %. Hacen falta 2 giros separados 30 días o más.
+- Tendencia: alcista si el precio supera la media de 200 sesiones y esta es mayor que hace 21 sesiones; bajista si ocurre lo contrario en las dos.
 - El margen de seguridad es del 20 % por defecto. En bancos y aseguradoras solo se usa el PER.
 
 Herramienta de apoyo al análisis. No es una recomendación de inversión.
